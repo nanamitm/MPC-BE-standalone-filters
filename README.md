@@ -12,6 +12,13 @@ does not build the MPC-BE player itself, only these filters:
 - **MpaDecFilter-fork.ax** - the audio decoder, including AAC LATM 22.2ch.
 - **AudioSwitcher-fork.ax** - the audio switcher with explicit 22.2ch forwarding.
 
+The retained filter sources are synchronized through upstream commit
+`860e13cc1e7bf644638de989caf859752ee4c8e6` (2026-11-22). This includes the
+audio renderer's duplicate end-of-stream notification fix and the Blu-ray
+playlist selection improvement. Player-only sources and unused dependencies
+remain excluded. Bundled FFmpeg is based on upstream `c1165bf62`
+(`n9.2-dev-1099`), with this fork's AAC/LATM dual-mono changes retained.
+
 ## Why this exists
 
 This fork started out carrying a couple of D3D11 decode fixes on top of upstream
@@ -111,6 +118,8 @@ The smoke test loads the AX directly without registration or saving settings.
 It sends silence to the current endpoint and checks malformed format rejection,
 PCM16/float32 negotiation, downmix and automatic spatial/fallback streaming,
 idle release/resume, live mode changes, flush, and a 24ch-to-stereo transition.
+It also checks that resuming after a paused end-of-stream emits exactly one
+completion notification.
 The mixer test checks individual impulses on all 24 channels and their normalized
 sum into stereo, 5.1, and 7.1. These tests do not validate perceived spatial
 direction, real broadcast A/V sync, hot-unplug recovery, or long playback.

@@ -62,7 +62,7 @@ ECHO #define REV_BRANCH "%GIT_REV_BRANCH%" >> revision.h
 ECHO #define REV_HASH "%GIT_REV_HASH%" >> revision.h
 ECHO #define REV_NUM %GIT_REV_COUNT% >> revision.h
 
-ECHO The revision number is %GIT_REV_COUNT%.
+ECHO Revision number %GIT_REV_COUNT% has been updated.
 
 :END
 POPD
@@ -70,5 +70,5 @@ ENDLOCAL
 EXIT /B
 
 :DONT_UPDATE
-ECHO The revision number is up to date.
+ECHO Revision number %GIT_REV_COUNT% is valid.
 GOTO END

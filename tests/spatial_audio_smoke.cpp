@@ -35,6 +35,37 @@ public:
  STDMETHODIMP EndFlush() override{return S_OK;}
  STDMETHODIMP NewSegment(REFERENCE_TIME,REFERENCE_TIME,double) override{return S_OK;}
 };
+// Observe raw renderer notifications before a graph manager aggregates them.
+class EventGraph : public IFilterGraph, public IMediaEventSink {
+public:
+ volatile LONG complete = 0;
+ volatile LONG invalidComplete = 0;
+ STDMETHODIMP QueryInterface(REFIID id, void** p) override {
+  if(!p) return E_POINTER;
+  *p=nullptr;
+  if(id==IID_IUnknown || id==IID_IFilterGraph) *p=static_cast<IFilterGraph*>(this);
+  else if(id==IID_IMediaEventSink) *p=static_cast<IMediaEventSink*>(this);
+  else return E_NOINTERFACE;
+  AddRef(); return S_OK;
+ }
+ STDMETHODIMP_(ULONG) AddRef() override{return 2;}
+ STDMETHODIMP_(ULONG) Release() override{return 1;}
+ STDMETHODIMP Notify(long code,LONG_PTR,LONG_PTR filter) override {
+  if(code==EC_COMPLETE) {
+   InterlockedIncrement(&complete);
+   if(!filter) InterlockedIncrement(&invalidComplete);
+  }
+  return S_OK;
+ }
+ STDMETHODIMP AddFilter(IBaseFilter*,LPCWSTR) override{return E_NOTIMPL;}
+ STDMETHODIMP RemoveFilter(IBaseFilter*) override{return E_NOTIMPL;}
+ STDMETHODIMP EnumFilters(IEnumFilters**) override{return E_NOTIMPL;}
+ STDMETHODIMP FindFilterByName(LPCWSTR,IBaseFilter**) override{return E_NOTIMPL;}
+ STDMETHODIMP ConnectDirect(IPin*,IPin*,const AM_MEDIA_TYPE*) override{return E_NOTIMPL;}
+ STDMETHODIMP Reconnect(IPin*) override{return E_NOTIMPL;}
+ STDMETHODIMP Disconnect(IPin*) override{return E_NOTIMPL;}
+ STDMETHODIMP SetDefaultSyncSource() override{return E_NOTIMPL;}
+};
 int wmain(int argc,wchar_t** argv){
  REQUIRE(argc==2);
  CHECK(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
@@ -42,7 +73,9 @@ int wmain(int argc,wchar_t** argv){
  auto factoryFn=reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID,REFIID,void**)>(GetProcAddress(module,"DllGetClassObject")); REQUIRE(factoryFn);
  const CLSID clsid={0x54c37e17,0xbe59,0x4adb,{0xb3,0x38,0xd2,0xf0,0x4b,0xd2,0xa0,0xa5}};
  CComPtr<IClassFactory> factory; CHECK(factoryFn(clsid,IID_PPV_ARGS(&factory)));
+ EventGraph events;
  CComPtr<IBaseFilter> filter; CHECK(factory->CreateInstance(nullptr,IID_PPV_ARGS(&filter)));
+ CHECK(filter->JoinFilterGraph(&events,L"Renderer smoke test"));
  CComQIPtr<IMediaSeeking> seeking(filter); REQUIRE(seeking);
  CComQIPtr<IMpcAudioRendererSpatial> spatial(filter); REQUIRE(spatial);
  REQUIRE(spatial->SetSpatialMode(42)==E_INVALIDARG);
@@ -85,7 +118,18 @@ int wmain(int argc,wchar_t** argv){
   CComQIPtr<IMemInputPin> input(pin); REQUIRE(input);
   CComPtr<IMemAllocator> alloc; CHECK(input->GetAllocator(&alloc));
   ALLOCATOR_PROPERTIES want={2,480*frameBytes,1,0},actual={}; CHECK(alloc->SetProperties(&want,&actual)); CHECK(input->NotifyAllocator(alloc,FALSE)); CHECK(alloc->Commit());
-  CHECK(filter->Pause()); CHECK(filter->Run(0));
+  CHECK(filter->Pause());
+  if(scenario==0) {
+   // EOS received while paused is delivered by the base renderer on Run.
+   // A duplicate completion notification can stop the whole graph prematurely.
+   CHECK(pin->EndOfStream());
+   REQUIRE(events.complete==0);
+   CHECK(filter->Run(0));
+   printf("EOS completion events: %ld total, %ld without renderer identity\n",events.complete,events.invalidComplete);
+   REQUIRE(events.complete==1 && events.invalidComplete==0);
+   CHECK(pin->BeginFlush()); CHECK(pin->EndFlush());
+   printf("PASS paused EOS -> Run emits exactly one valid completion event\n");
+  } else CHECK(filter->Run(0));
   CHECK(pin->NewSegment(0,10000000,1.0));
   for(int i=0;i<60;i++){
    CComPtr<IMediaSample> sample; CHECK(alloc->GetBuffer(&sample,nullptr,nullptr,0));BYTE* data=nullptr;CHECK(sample->GetPointer(&data));memset(data,0,480*frameBytes);CHECK(sample->SetActualDataLength(480*frameBytes));
@@ -110,5 +154,6 @@ int wmain(int argc,wchar_t** argv){
  mt.subtype=MEDIASUBTYPE_PCM;mt.cbFormat=sizeof(stereo);mt.pbFormat=(BYTE*)&stereo;mt.lSampleSize=4;
  CHECK(pin->ReceiveConnection(&source,&mt)); REQUIRE(spatial->GetSpatialStatus()==S_FALSE);CHECK(filter->Stop());CHECK(pin->Disconnect());
  printf("PASS 24ch -> ordinary stereo format transition\n");
+ CHECK(filter->JoinFilterGraph(nullptr,nullptr));
  return 0;
 }
