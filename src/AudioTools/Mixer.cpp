@@ -97,7 +97,7 @@ bool CMixer::Init()
 		}
 	}
 	// expand mono to front left and front right channels
-	else if (m_in_layout == AV_CH_LAYOUT_MONO && m_out_layout & (AV_CH_FRONT_LEFT|AV_CH_FRONT_RIGHT)) {
+	else if (m_in_layout == AV_CH_LAYOUT_MONO && (m_out_layout & (AV_CH_FRONT_LEFT | AV_CH_FRONT_RIGHT)) == (AV_CH_FRONT_LEFT | AV_CH_FRONT_RIGHT)) {
 		int i = 0;
 		m_matrix_dbl[i++] = 1.0;
 		m_matrix_dbl[i++] = 1.0;
@@ -109,7 +109,7 @@ bool CMixer::Init()
 	else if (m_in_layout == AV_CH_LAYOUT_STEREO && m_out_channels >= 4
 			&& (m_out_layout & ~(AV_CH_FRONT_LEFT|AV_CH_FRONT_RIGHT|AV_CH_FRONT_CENTER|AV_CH_LOW_FREQUENCY|AV_CH_BACK_LEFT|AV_CH_BACK_RIGHT|AV_CH_SIDE_LEFT|AV_CH_SIDE_RIGHT)) == 0) {
 		int i = 0;
-		if (m_out_layout & (AV_CH_FRONT_LEFT | AV_CH_FRONT_RIGHT)) {
+		if ((m_out_layout & (AV_CH_FRONT_LEFT | AV_CH_FRONT_RIGHT)) == (AV_CH_FRONT_LEFT | AV_CH_FRONT_RIGHT)) {
 			m_matrix_dbl[i++] = 1.0;
 			m_matrix_dbl[i++] = 0.0;
 			m_matrix_dbl[i++] = 0.0;
@@ -123,13 +123,13 @@ bool CMixer::Init()
 			m_matrix_dbl[i++] = 0.0;
 			m_matrix_dbl[i++] = 0.0;
 		}
-		if (m_out_layout & (AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT)) {
+		if ((m_out_layout & (AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT)) == (AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT)) {
 			m_matrix_dbl[i++] = 0.6666;
 			m_matrix_dbl[i++] = (-0.2222);
 			m_matrix_dbl[i++] = (-0.2222);
 			m_matrix_dbl[i++] = 0.6666;
 		}
-		if (m_out_layout & (AV_CH_SIDE_LEFT | AV_CH_SIDE_RIGHT)) {
+		if ((m_out_layout & (AV_CH_SIDE_LEFT | AV_CH_SIDE_RIGHT)) == (AV_CH_SIDE_LEFT | AV_CH_SIDE_RIGHT)) {
 			m_matrix_dbl[i++] =  0.6666;
 			m_matrix_dbl[i++] = (-0.2222);
 			m_matrix_dbl[i++] = (-0.2222);
@@ -223,14 +223,14 @@ bool CMixer::Init()
 		for (int j = 0; j < m_out_channels; j++) {
 			double peek = 0.0;
 			for (int i = 0; i < m_in_channels; i++) {
-				peek += m_matrix_dbl[j * m_in_channels + i];
+				peek += fabs(m_matrix_dbl[j * m_in_channels + i]);
 			}
 			if (peek > peekmax) {
 				peekmax = peek;
 			}
 		}
 
-		if (fabs(peekmax - 1.0) > 0.0001) {
+		if (peekmax > 0.0 && fabs(peekmax - 1.0) > 0.0001) {
 			for (int j = 0; j < m_out_channels; j++) {
 				for (int i = 0; i < m_in_channels; i++) {
 					m_matrix_dbl[j * m_in_channels + i] /= peekmax;
@@ -415,6 +415,10 @@ int CMixer::CalcOutSamples(int in_samples)
 
 void CMixer::FlushBuffers()
 {
+	if (!m_ActualContext || !m_matrix_dbl) {
+		return;
+	}
+
 	if (m_in_samplerate != m_out_samplerate) {
 		// Close SWR Context
 		swr_close(m_pSWRCxt);
@@ -423,6 +427,7 @@ void CMixer::FlushBuffers()
 		int ret = swr_set_matrix(m_pSWRCxt, m_matrix_dbl, m_in_channels);
 		if (ret < 0) {
 			DLog(L"CMixer::FlushBuffers() : swr_set_matrix failed");
+			m_ActualContext = false;
 			return;
 		}
 
@@ -430,6 +435,7 @@ void CMixer::FlushBuffers()
 		ret = swr_init(m_pSWRCxt);
 		if (ret < 0) {
 			DLog(L"CMixer::FlushBuffers() : swr_init failed");
+			m_ActualContext = false;
 			return;
 		}
 	}

@@ -30,17 +30,17 @@
 
 CDitherInt16::CDitherInt16()
 {
-	for (auto& distributor : m_distributor) {
-		// unnecessary initialization with the range (0; 1). it's here to just show the range explicitly.
-		distributor = std::uniform_real_distribution<float>(0.0f, 1.0f);
-	}
 }
 
 void CDitherInt16::Initialize()
 {
 	m_simpleBuffer.SetSize(0);
 
-	m_previous.fill(0.0f);
+	const size_t channels = (m_chanels > 0) ? static_cast<size_t>(m_chanels) : 0;
+	m_previous.assign(channels, 0.0f);
+	m_generator.resize(channels);
+	m_distributor.assign(channels, std::uniform_real_distribution<float>(0.0f, 1.0f));
+
 	unsigned seed = 12345;
 	for (auto& generator : m_generator) {
 		generator.seed(seed++);
@@ -59,6 +59,10 @@ void CDitherInt16::UpdateInput(const SampleFormat sf, const int chanels)
 
 void CDitherInt16::ProcessFloat(int16_t* pDst, const float* pSrc, const int samples)
 {
+	if (m_chanels <= 0 || samples <= 0 || static_cast<size_t>(m_chanels) > m_previous.size()) {
+		return;
+	}
+
 	for (int frame = 0; frame < samples; frame++) {
 		for (int channel = 0; channel < m_chanels; channel++) {
 			float inputSample = pSrc[frame * m_chanels + channel] * (INT16_MAX - 1);
@@ -76,6 +80,10 @@ void CDitherInt16::ProcessFloat(int16_t* pDst, const float* pSrc, const int samp
 
 void CDitherInt16::Process(int16_t* pDst, const BYTE* pSrc, const int samples)
 {
+	if (m_chanels <= 0 || samples <= 0) {
+		return;
+	}
+
 	switch (m_sf) {
 	case SAMPLE_FMT_FLT:
 		ProcessFloat(pDst, (float*)pSrc, samples);
@@ -88,9 +96,10 @@ void CDitherInt16::Process(int16_t* pDst, const BYTE* pSrc, const int samples)
 	case SAMPLE_FMT_S64:
 	case SAMPLE_FMT_S64P:
 	case SAMPLE_FMT_S24:
-		m_simpleBuffer.ExtendSize(samples * m_chanels);
-		convert_to_float(m_sf, m_chanels, samples, pSrc, m_simpleBuffer.Data());
-		ProcessFloat(pDst, m_simpleBuffer.Data(), samples);
+		m_simpleBuffer.ExtendSize(static_cast<size_t>(samples) * m_chanels);
+		if (SUCCEEDED(convert_to_float(m_sf, m_chanels, samples, pSrc, m_simpleBuffer.Data()))) {
+			ProcessFloat(pDst, m_simpleBuffer.Data(), samples);
+		}
 		break;
 	default:
 		convert_to_int16(m_sf, m_chanels, samples, pSrc, pDst);

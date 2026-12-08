@@ -30,6 +30,7 @@ public:
 		if (!m_context) return true;
 		const int capacity = swr_get_out_samples(m_context, 0);
 		if (capacity <= 0) return capacity == 0;
+		if (size_t(capacity) > (std::numeric_limits<size_t>::max)() / (24 * sizeof(float))) return false;
 		output.resize(size_t(capacity) * 24 * sizeof(float));
 		uint8_t* data = output.data();
 		const int samples = swr_convert(m_context, &data, capacity, nullptr, 0);

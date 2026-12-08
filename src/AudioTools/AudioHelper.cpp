@@ -76,11 +76,11 @@ inline static void convert_int32_to_float_sse2(float* pOut, const int32_t* pIn, 
 inline static void convert_float_to_int24_sse2(BYTE* pOut, const float* pIn, const size_t allsamples)
 {
 	size_t k = 0;
-	if (allsamples > 3) {
+	if (allsamples > 4) {
 		__m128  __tmpIn  = _mm_setzero_ps();
 		__m128i __tmpOut = _mm_setzero_si128();
 
-		for (; k < allsamples - 3; k += 4) {
+		for (; k < allsamples - 4; k += 4) {
 			__tmpIn  = _mm_loadu_ps(&pIn[k]);                                   // in = pIn
 			__tmpIn  = _mm_min_ps(_mm_max_ps(__tmpIn, __32bitMax), __32bitMin); // in = min(max(in, -1.0f), 24MAX)
 			__tmpIn  = _mm_mul_ps(__tmpIn, __32bitScalar);                      // in = in * INT32_PEAK
@@ -109,11 +109,11 @@ inline static void convert_float_to_int24_sse2(BYTE* pOut, const float* pIn, con
 inline static void convert_int24_to_float_sse2(float* pOut, const BYTE* pIn, const size_t allsamples)
 {
 	size_t k = 0;
-	if (allsamples > 3) {
+	if (allsamples > 4) {
 		__m128i __tmpIn  = _mm_setzero_si128();
 		__m128  __tmpOut = _mm_setzero_ps();
 
-		for (; k < allsamples - 3; k += 4) {
+		for (; k < allsamples - 4; k += 4) {
 			__tmpIn = _mm_setr_epi32(GETINT(0), GETINT(1),     // in = pIn
 									 GETINT(2), GETINT(3));
 			__tmpIn = _mm_sll_epi32(__tmpIn, __shift);         // in << 8
@@ -193,10 +193,12 @@ SampleFormat GetSampleFormat(const WAVEFORMATEX* wfe)
 {
 	SampleFormat sample_format = SAMPLE_FMT_NONE;
 
-	const WAVEFORMATEXTENSIBLE* wfex = (WAVEFORMATEXTENSIBLE*)wfe;
-	WORD tag = wfe->wFormatTag;
+	const WORD tag = wfe->wFormatTag;
+	const WAVEFORMATEXTENSIBLE* wfex = (tag == WAVE_FORMAT_EXTENSIBLE && wfe->cbSize >= 22)
+		? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wfe)
+		: nullptr;
 
-	if (tag == WAVE_FORMAT_PCM || (tag == WAVE_FORMAT_EXTENSIBLE && wfex->SubFormat == KSDATAFORMAT_SUBTYPE_PCM)) {
+	if (tag == WAVE_FORMAT_PCM || (wfex && wfex->SubFormat == KSDATAFORMAT_SUBTYPE_PCM)) {
 		switch (wfe->wBitsPerSample) {
 		case 8:
 			sample_format = SAMPLE_FMT_U8;
@@ -211,7 +213,7 @@ SampleFormat GetSampleFormat(const WAVEFORMATEX* wfe)
 			sample_format = SAMPLE_FMT_S32;
 			break;
 		}
-	} else if (tag == WAVE_FORMAT_IEEE_FLOAT || (tag == WAVE_FORMAT_EXTENSIBLE && wfex->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
+	} else if (tag == WAVE_FORMAT_IEEE_FLOAT || (wfex && wfex->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
 		switch (wfe->wBitsPerSample) {
 		case 32:
 			sample_format = SAMPLE_FMT_FLT;
