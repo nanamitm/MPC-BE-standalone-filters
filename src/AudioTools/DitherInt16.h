@@ -20,7 +20,7 @@
 
 #pragma once
 
-#include <array>
+#include <vector>
 #include <random>
 
 // converts to Int16 with dither if necessary
@@ -32,9 +32,9 @@ class CDitherInt16
 
 	CSimpleBuffer<float> m_simpleBuffer;
 
-	std::array<float, 18> m_previous;
-	std::array<std::minstd_rand, 18> m_generator;
-	std::array<std::uniform_real_distribution<float>, 18> m_distributor;
+	std::vector<float> m_previous;
+	std::vector<std::minstd_rand> m_generator;
+	std::vector<std::uniform_real_distribution<float>> m_distributor;
 
 	void Initialize();
 
