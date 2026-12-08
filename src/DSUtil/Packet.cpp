@@ -25,6 +25,64 @@
 // CPacket
 //
 
+CPacket::CPacket(const CPacket& packet)
+	: std::vector<BYTE>(packet)
+	, TrackNumber(packet.TrackNumber)
+	, bDiscontinuity(packet.bDiscontinuity)
+	, bSyncPoint(packet.bSyncPoint)
+	, rtStart(packet.rtStart)
+	, rtStop(packet.rtStop)
+	, pmt(packet.pmt ? CreateMediaType(packet.pmt) : nullptr)
+	, Flag(packet.Flag)
+{
+}
+
+CPacket& CPacket::operator=(const CPacket& packet)
+{
+	if (this != &packet) {
+		std::vector<BYTE>::operator=(packet);
+		TrackNumber    = packet.TrackNumber;
+		bDiscontinuity = packet.bDiscontinuity;
+		bSyncPoint     = packet.bSyncPoint;
+		rtStart        = packet.rtStart;
+		rtStop         = packet.rtStop;
+		Flag           = packet.Flag;
+		DeleteMediaType(pmt);
+		pmt = packet.pmt ? CreateMediaType(packet.pmt) : nullptr;
+	}
+	return *this;
+}
+
+CPacket::CPacket(CPacket&& packet) noexcept
+	: std::vector<BYTE>(std::move(packet))
+	, TrackNumber(packet.TrackNumber)
+	, bDiscontinuity(packet.bDiscontinuity)
+	, bSyncPoint(packet.bSyncPoint)
+	, rtStart(packet.rtStart)
+	, rtStop(packet.rtStop)
+	, pmt(packet.pmt)
+	, Flag(packet.Flag)
+{
+	packet.pmt = nullptr;
+}
+
+CPacket& CPacket::operator=(CPacket&& packet) noexcept
+{
+	if (this != &packet) {
+		std::vector<BYTE>::operator=(std::move(packet));
+		TrackNumber    = packet.TrackNumber;
+		bDiscontinuity = packet.bDiscontinuity;
+		bSyncPoint     = packet.bSyncPoint;
+		rtStart        = packet.rtStart;
+		rtStop         = packet.rtStop;
+		Flag           = packet.Flag;
+		DeleteMediaType(pmt);
+		pmt        = packet.pmt;
+		packet.pmt = nullptr;
+	}
+	return *this;
+}
+
 CPacket::~CPacket()
 {
 	DeleteMediaType(pmt);
@@ -66,7 +124,8 @@ void CPacket::AppendData(const void* ptr, const size_t size)
 
 void CPacket::RemoveHead(const size_t size)
 {
-	erase(begin(), begin() + size);
+	const size_t count = std::min(size, this->size());
+	erase(begin(), begin() + count);
 }
 
 //
@@ -136,7 +195,7 @@ const REFERENCE_TIME CPacketQueue::GetDuration()
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 
-	if (m_deque.size()) {
+	if (!m_deque.empty() && m_deque.front() && m_deque.back()) {
 		return (m_deque.back()->rtStop - m_deque.front()->rtStart);
 	}
 	return 0;

@@ -42,6 +42,7 @@ CDVDSession::CDVDSession()
 CDVDSession::~CDVDSession()
 {
 	EndSession();
+	Close();
 }
 
 bool CDVDSession::Open(LPCWSTR path)
@@ -128,6 +129,10 @@ bool CDVDSession::Authenticate()
 		if (!memcmp(KeyCheck, Key, 5)) {
 			varient = i;
 		}
+	}
+
+	if (varient < 0) {
+		return false;
 	}
 
 	if (!ReadKey(DvdChallengeKey, Challenge)) {
@@ -295,7 +300,7 @@ bool CDVDSession::ReadKey(DVD_KEY_TYPE KeyType, BYTE* pKeyData, int lba)
 			break;
 		case DvdDiskKey:
 			memcpy(pKeyData, key->KeyData, 2048);
-			for(int i = 0; i < 2048/5; i++) {
+			for(int i = 0; i < 2048; i++) {
 				pKeyData[i] ^= m_SessionKey[4-(i%5)];
 			}
 			break;
@@ -433,7 +438,7 @@ bool CVobFile::OpenVOBs(const std::vector<CStringW>& vobs)
 			}
 
 			BYTE key[5];
-			if (HasTitleKey(key) && i == 0) {
+			if (HasTitleKey(key) && i == 0 && m_files.size() > 1) {
 				i++;
 
 				if (BeginSession()) {
@@ -508,19 +513,30 @@ int CVobFile::GetPosition() const
 
 int CVobFile::Seek(int pos)
 {
+	if (m_files.empty() || m_size <= m_offset) {
+		return GetPosition();
+	}
+
 	pos = std::min(std::max(pos + m_offset, m_offset), m_size - 1);
 
 	int i = -1;
 	int size = 0;
 
 	// this suxx, but won't take long
-	do {
+	while (i + 1 < (int)m_files.size()) {
 		size += m_files[++i].size;
-	} while(i < (int)m_files.size() && pos >= size);
+		if (pos < size) {
+			break;
+		}
+	}
 
-	if (i != m_iFile && i < (int)m_files.size()) {
+	if (i < 0 || i >= (int)m_files.size()) {
+		return GetPosition();
+	}
+
+	if (i != m_iFile) {
 		if (!m_file.Open(m_files[i].fn)) {
-			return(m_pos);
+			return GetPosition();
 		}
 
 		m_iFile = i;

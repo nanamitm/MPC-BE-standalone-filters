@@ -385,7 +385,7 @@ CString CMediaTypeEx::ToString(IPin* pPin)
 				dim.AppendFormat(L" %u.%u chn", nChannels, lfe);
 			}
 			if (vf->nAvgBitsPerSec) {
-				rate += FormatBitrate(vf->nAvgBitsPerSec * 8);
+				rate += FormatBitrate(vf->nAvgBitsPerSec);
 			}
 		} else if (formattype == FORMAT_VorbisFormat2) {
 			VORBISFORMAT2* vf = (VORBISFORMAT2*)Format();

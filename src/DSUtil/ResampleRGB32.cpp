@@ -165,13 +165,13 @@ int precompute_coeffs(int inSize, int outSize, filter_t* filterp, int **boundsp,
 	kmax = (int)ceil(support) * 2 + 1;
 
 	// check for overflow
-	if (outSize > INT_MAX / (kmax * (int)sizeof(double))) {
+	if (kmax <= 0 || outSize <= 0 || static_cast<size_t>(kmax) > SIZE_MAX / sizeof(double) || static_cast<size_t>(outSize) > static_cast<size_t>(INT_MAX) / (static_cast<size_t>(kmax) * sizeof(double))) {
 		return 0;
 	}
 
 	// coefficient buffer
 	// malloc check ok, overflow checked above
-	kk = (double*)malloc(outSize * kmax * sizeof(double));
+	kk = (double*)malloc(static_cast<size_t>(outSize) * kmax * sizeof(double));
 	if (!kk) {
 		return 0;
 	}
@@ -224,7 +224,7 @@ int normalize_coeffs_8bpc(int outSize, int kmax, double *prekk, INT32 **kkp)
 	INT32 *kk;
 
 	// malloc check ok, overflow checked in precompute_coeffs
-	kk = (INT32*)malloc(outSize * kmax * sizeof(INT32));
+	kk = (INT32*)malloc(static_cast<size_t>(outSize) * kmax * sizeof(INT32));
 	if (!kk) {
 		return 0;
 	}
@@ -245,7 +245,7 @@ void CResampleRGB32::ResampleHorizontal(BYTE* dest, int destW, int H, const BYTE
 {
 	if (m_alpha) {
 		concurrency::parallel_for(0, H, [&](int yy) {
-			const BYTE* lineIn = src + yy * srcW * 4;
+			const BYTE* lineIn = src + static_cast<size_t>(yy) * srcW * 4;
 			UINT32* const lineOut = (UINT32*)dest + yy * destW;
 
 			int ss0, ss1, ss2, ss3;
@@ -268,7 +268,7 @@ void CResampleRGB32::ResampleHorizontal(BYTE* dest, int destW, int H, const BYTE
 	}
 	else {
 		concurrency::parallel_for(0, H, [&](int yy) {
-			const BYTE* lineIn = src + yy * srcW * 4;
+			const BYTE* lineIn = src + static_cast<size_t>(yy) * srcW * 4;
 			UINT32* const lineOut = (UINT32*)dest + yy * destW;
 
 			int ss0, ss1, ss2;
@@ -373,7 +373,10 @@ HRESULT CResampleRGB32::Init()
 	m_bResampleVer = (m_srcH != m_destH);
 
 	if (m_bResampleHor && m_bResampleVer) {
-		m_pTemp = (BYTE*)malloc(m_destW * m_srcH * 4);
+		if (static_cast<size_t>(m_destW) > SIZE_MAX / 4 || static_cast<size_t>(m_srcH) > SIZE_MAX / (static_cast<size_t>(m_destW) * 4)) {
+			return E_OUTOFMEMORY;
+		}
+		m_pTemp = (BYTE*)malloc(static_cast<size_t>(m_destW) * m_srcH * 4);
 		if (!m_pTemp) {
 			FreeData();
 			return E_OUTOFMEMORY;

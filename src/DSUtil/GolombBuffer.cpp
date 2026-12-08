@@ -104,11 +104,23 @@ UINT64 CGolombBuffer::BitPeak(const int nBits)
 	return ret;
 }
 
+void CGolombBuffer::SkipBits(int nBits)
+{
+	while (nBits > 0 && !IsEOF()) {
+		const int chunk = std::min(nBits, 64);
+		BitRead(chunk);
+		nBits -= chunk;
+	}
+}
+
 UINT64 CGolombBuffer::UExpGolombRead()
 {
 	int n = -1;
 	for (BYTE b = 0; !b && !IsEOF(); n++) {
 		b = (BYTE)BitRead(1);
+	}
+	if (n < 0 || n >= 64) {
+		return 0;
 	}
 	return (1ui64 << n) - 1 + BitRead(n);
 }
@@ -117,12 +129,15 @@ unsigned int CGolombBuffer::UintGolombRead()
 {
 	unsigned int value = 0, count = 0;
 	while (!BitRead(1) && !IsEOF()) {
+		if (count >= 31) {
+			return UINT_MAX;
+		}
 		count++;
 		value <<= 1;
-		value |= BitRead(1);
+		value |= static_cast<unsigned int>(BitRead(1));
 	}
 
-	return (1 << count) - 1 + value;
+	return (1u << count) - 1 + value;
 }
 
 INT64 CGolombBuffer::SExpGolombRead()
@@ -150,6 +165,9 @@ void CGolombBuffer::ReadBuffer(BYTE* pDest, int nSize)
 {
 	ASSERT(m_nPos + nSize <= m_nSize);
 	ASSERT(m_bitlen == 0);
+	if (!pDest || nSize <= 0 || m_nPos < 0 || m_nPos >= m_nSize) {
+		return;
+	}
 	nSize = std::min(nSize, m_nSize - m_nPos);
 
 	memcpy(pDest, m_pBuffer + m_nPos, nSize);

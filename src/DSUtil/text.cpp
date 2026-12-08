@@ -119,10 +119,8 @@ bool UnescapeWin8(CStringW& str)
 {
 	const int len = str.GetLength();
 	HRESULT hr = UrlUnescapeW(str.GetBuffer(), nullptr, nullptr, URL_UNESCAPE_URI_COMPONENT | URL_UNESCAPE_INPLACE);
-	if (SUCCEEDED(hr)) {
-		str.ReleaseBuffer();
-	}
-	return len != str.GetLength();
+	str.ReleaseBuffer();
+	return SUCCEEDED(hr) && len != str.GetLength();
 }
 
 bool UnescapeWin7(CStringW& str)
@@ -132,8 +130,11 @@ bool UnescapeWin7(CStringW& str)
 	}
 	const int len = str.GetLength();
 	CStringA utf8 = WStrToUTF8(str.GetString());
-	UrlUnescapeA(utf8.GetBuffer(), nullptr, nullptr, URL_UNESCAPE_INPLACE);
-	str = UTF8ToWStr(utf8);
+	HRESULT hr = UrlUnescapeA(utf8.GetBuffer(), nullptr, nullptr, URL_UNESCAPE_INPLACE);
+	utf8.ReleaseBuffer();
+	if (SUCCEEDED(hr)) {
+		str = UTF8ToWStr(utf8);
+	}
 	return len != str.GetLength();
 }
 
@@ -342,10 +343,10 @@ void FixFilename(CStringW& str)
 			case '*':
 			case '|':
 			case ':':
-				str.GetBuffer()[i] = '_';
+				str.SetAt(i, L'_');
 				break;
 			case '\t':
-				str.GetBuffer()[i] = ' ';
+				str.SetAt(i, L' ');
 				break;
 		}
 	}
@@ -355,20 +356,18 @@ void FixFilename(CStringW& str)
 	if (str.GetLength() == 3 || str.Find('.') == 3) {
 		tmp = str.Left(3).MakeUpper();
 		if (tmp == L"CON" || tmp == L"AUX" || tmp == L"PRN" || tmp == L"NUL") {
-			LPWSTR buffer = str.GetBuffer();
-			buffer[0] = '_';
-			buffer[1] = '_';
-			buffer[2] = '_';
+			str.SetAt(0, L'_');
+			str.SetAt(1, L'_');
+			str.SetAt(2, L'_');
 		}
 	}
 	else if (str.GetLength() == 4 || str.Find('.') == 4) {
 		tmp = str.Left(4).MakeUpper();
 		if (tmp == L"COM1" || tmp == L"COM2" || tmp == L"COM3" || tmp == L"COM4" || tmp == L"LPT1" || tmp == L"LPT2" || tmp == L"LPT3") {
-			LPWSTR buffer = str.GetBuffer();
-			buffer[0] = '_';
-			buffer[1] = '_';
-			buffer[2] = '_';
-			buffer[3] = '_';
+			str.SetAt(0, L'_');
+			str.SetAt(1, L'_');
+			str.SetAt(2, L'_');
+			str.SetAt(3, L'_');
 		}
 	}
 }
@@ -381,7 +380,7 @@ void EllipsisText(CStringW& text, const int maxlen)
 		int minsize = maxlen - 12;
 		for (int i = maxlen - 1; i > minsize; i--) {
 			auto ch = text[i];
-			if (ch < L'0' || (ch > '9' && ch < 'A') || (ch > 'Z' && ch < 'a') || (ch > 'Z' && ch <= 0xA0)) {
+			if (ch < L'0' || (ch > '9' && ch < 'A') || (ch > 'Z' && ch < 'a') || (ch > 'z' && ch <= 0xA0)) {
 				text.Truncate(i);
 				break;
 			}
@@ -409,7 +408,7 @@ void EllipsisURL(CStringW& url, const int maxlen)
 						k = q;
 					}
 				}
-				url.Truncate(std::max(maxlen, k));
+				url.Truncate(std::min(maxlen, k));
 				url.AppendChar(L'\x2026');
 			}
 		}
@@ -460,7 +459,7 @@ CStringW FormatNumber(const CStringW& szNumber, const bool bNoFractionalDigits /
 		WCHAR szNumberFractionalDigits[2] = {0};
 		GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IDIGITS, szNumberFractionalDigits, std::size(szNumberFractionalDigits));
 		int nNumberFractionalDigits = wcstol(szNumberFractionalDigits, nullptr, 10);
-		if (nNumberFractionalDigits) {
+		if (nNumberFractionalDigits > 0 && ret.GetLength() > nNumberFractionalDigits + 1) {
 			ret.Truncate(ret.GetLength() - nNumberFractionalDigits - 1);
 		}
 	}

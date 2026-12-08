@@ -55,6 +55,7 @@ public:
 	int          GetBitsPos() const;
 	const BYTE*  GetBufferPos() const { return m_pBuffer + m_nPos; }
 
+	void         SkipBits(int nBits);
 	void         SkipBytes(const int nCount);
 	void         Seek(const int nPos);
 

@@ -40,6 +40,11 @@ public:
 
 	UINT32 Flag            = 0;
 
+	CPacket() = default;
+	CPacket(const CPacket& packet);
+	CPacket& operator=(const CPacket& packet);
+	CPacket(CPacket&& packet) noexcept;
+	CPacket& operator=(CPacket&& packet) noexcept;
 	~CPacket();
 
 	bool SetCount(const size_t newsize);

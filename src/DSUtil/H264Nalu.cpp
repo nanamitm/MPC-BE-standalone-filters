@@ -96,7 +96,11 @@ bool CH264Nalu::ReadNext()
 		for (int i = 0; i < m_nNALSize; i++) {
 			nTemp = (nTemp << 8) + m_pBuffer[m_nCurPos++];
 		}
-		m_nNextRTP += nTemp + m_nNALSize;
+		if (nTemp > m_nSize - m_nNALDataPos) {
+			m_nNextRTP = m_nSize;
+		} else {
+			m_nNextRTP = m_nNALDataPos + nTemp;
+		}
 		MoveToNextRTPStartcode();
 	} else {
 		if (m_nCurPos + m_nNALStartCodeSize >= m_nSize) {
@@ -130,6 +134,9 @@ bool CH265Nalu::ReadNext()
 bool CH266Nalu::ReadNext()
 {
 	if (__super::ReadNext()) {
+		if (m_nNALDataPos + 1 >= m_nSize) {
+			return false;
+		}
 		nal_unit_type = static_cast<NALU_TYPE>((m_pBuffer[m_nNALDataPos + 1] >> 3) & 0x1f);
 		return true;
 	}

@@ -374,6 +374,7 @@ IPin* FindPin(IBaseFilter* pBF, PIN_DIRECTION direction, const AM_MEDIA_TYPE* pR
 				pPin->ConnectedTo(&pFellow) == VFW_E_NOT_CONNECTED) {
 			BeginEnumMediaTypes(pPin, pEM, pmt) {
 				if (pmt->majortype == pRequestedMT->majortype && pmt->subtype == pRequestedMT->subtype) {
+					DeleteMediaType(pmt);
 					return (pPin);
 				}
 			}
@@ -397,6 +398,7 @@ IPin* FindPin(IBaseFilter* pBF, PIN_DIRECTION direction, const GUID majortype)
 		if (SUCCEEDED (pPin->QueryDirection(&pindir)) && pindir == direction) {
 			BeginEnumMediaTypes(pPin, pEM, pmt) {
 				if (pmt->majortype == majortype) {
+					DeleteMediaType(pmt);
 					return (pPin);
 				}
 			}
@@ -1092,16 +1094,17 @@ bool MakeMPEG2MediaType(CMediaType& mt, BYTE* seqhdr, DWORD len, int w, int h)
 	}
 
 	BYTE* seqhdr_ext = nullptr;
-	BYTE* seqhdr_end = seqhdr + 7;
-
-	while (seqhdr_end < (seqhdr + len - 6)) {
-		if (GETU32(seqhdr_end) == 0xb5010000) {
-			seqhdr_ext = seqhdr_end;
-			seqhdr_end += 10;
-			len = (DWORD)(seqhdr_end - seqhdr);
-			break;
+	if (len >= 17) {
+		BYTE* seqhdr_end = seqhdr + 7;
+		while (seqhdr_end + 10 <= seqhdr + len) {
+			if (GETU32(seqhdr_end) == 0xb5010000) {
+				seqhdr_ext = seqhdr_end;
+				seqhdr_end += 10;
+				len = (DWORD)(seqhdr_end - seqhdr);
+				break;
+			}
+			seqhdr_end++;
 		}
-		seqhdr_end++;
 	}
 
 	mt.majortype					= MEDIATYPE_Video;
@@ -1444,21 +1447,36 @@ CStringW CStringFromGUID(const GUID& guid)
 	return str;
 }
 
-GUID GetMediaSubtypeGUID(const DWORD fourcc)
-{
-	GUID mediasubtype = { fourcc, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
-	return mediasubtype;
-}
-
-bool GetMediaSubtypeFourcc(const GUID& subtype, DWORD& fourcc)
-{
-	if (memcmp(&subtype.Data2, &MEDIASUBTYPE_YUY2.Data2, sizeof(GUID) - sizeof(GUID::Data1)) == 0) {
-		fourcc = subtype.Data1;
-		return true;
-	}
-	return false;
-}
-
+GUID GetMediaSubtypeGUID(const DWORD fourcc)
+
+{
+
+	GUID mediasubtype = { fourcc, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
+
+	return mediasubtype;
+
+}
+
+
+
+bool GetMediaSubtypeFourcc(const GUID& subtype, DWORD& fourcc)
+
+{
+
+	if (memcmp(&subtype.Data2, &MEDIASUBTYPE_YUY2.Data2, sizeof(GUID) - sizeof(GUID::Data1)) == 0) {
+
+		fourcc = subtype.Data1;
+
+		return true;
+
+	}
+
+	return false;
+
+}
+
+
+
 int MakeAACInitData(BYTE* pData, int profile, int freq, int channels)
 {
 	int srate_idx;
@@ -1677,31 +1695,37 @@ REFERENCE_TIME StringToReftime2(LPCWSTR strVal)
 
 void TraceFilterInfo(IBaseFilter* pBF)
 {
-	FILTER_INFO Info;
-	if (SUCCEEDED (pBF->QueryFilterInfo(&Info))) {
+	if (!pBF) {
+		return;
+	}
+	FILTER_INFO Info = {};
+	if (SUCCEEDED(pBF->QueryFilterInfo(&Info))) {
 		DLog(L" === Filter info : %s", Info.achName);
 		BeginEnumPins(pBF, pEnum, pPin) {
 			TracePinInfo(pPin);
 		}
 
 		EndEnumPins
-		Info.pGraph->Release();
+		SAFE_RELEASE(Info.pGraph);
 	}
 }
 
 void TracePinInfo(IPin* pPin)
 {
-	PIN_INFO		PinInfo;
-	FILTER_INFO		ConnectedFilterInfo;
-	PIN_INFO		ConnectedInfo;
+	if (!pPin) {
+		return;
+	}
+	PIN_INFO		PinInfo = {};
+	FILTER_INFO		ConnectedFilterInfo = {};
+	PIN_INFO		ConnectedInfo = {};
 	CComPtr<IPin>	pConnected;
-	memset (&ConnectedInfo, 0, sizeof(ConnectedInfo));
-	memset (&ConnectedFilterInfo, 0, sizeof(ConnectedFilterInfo));
-	if (SUCCEEDED (pPin->ConnectedTo  (&pConnected))) {
-		pConnected->QueryPinInfo (&ConnectedInfo);
-		ConnectedInfo.pFilter->QueryFilterInfo(&ConnectedFilterInfo);
-		ConnectedInfo.pFilter->Release();
-		ConnectedFilterInfo.pGraph->Release();
+	if (SUCCEEDED(pPin->ConnectedTo(&pConnected)) && pConnected) {
+		if (SUCCEEDED(pConnected->QueryPinInfo(&ConnectedInfo)) && ConnectedInfo.pFilter) {
+			if (SUCCEEDED(ConnectedInfo.pFilter->QueryFilterInfo(&ConnectedFilterInfo))) {
+				SAFE_RELEASE(ConnectedFilterInfo.pGraph);
+			}
+			SAFE_RELEASE(ConnectedInfo.pFilter);
+		}
 	}
 	pPin->QueryPinInfo (&PinInfo);
 	DLog(L"        %s (%s) -> %s (Filter %s)",
@@ -1858,11 +1882,18 @@ HRESULT CreateMPEG2VIfromAVC(CMediaType* mt, BITMAPINFOHEADER* pbmi, REFERENCE_T
 		BYTE* src_end = (BYTE*)extra + extralen;
 		BYTE* dst_end = (BYTE*)pm2vi->dwSequenceHeader + extralen;
 
-		for (int i = 0; i < 2; ++i) {
+		bool bTruncated = false;
+		for (int i = 0; i < 2 && !bTruncated && src < src_end; ++i) {
 			for (int n = *src++ & 0x1f; n > 0; --n) {
+				if (src + 2 > src_end) {
+					ASSERT(0);
+					bTruncated = true;
+					break;
+				}
 				int len = ((src[0] << 8) | src[1]) + 2;
 				if (src + len > src_end || dst + len > dst_end) {
 					ASSERT(0);
+					bTruncated = true;
 					break;
 				}
 				memcpy(dst, src, len);
@@ -1874,8 +1905,10 @@ HRESULT CreateMPEG2VIfromAVC(CMediaType* mt, BITMAPINFOHEADER* pbmi, REFERENCE_T
 	} else {
 		hr = E_FAIL;
 
-		pm2vi->cbSequenceHeader = extralen;
-		memcpy(&pm2vi->dwSequenceHeader[0], extra, extralen);
+		if (extra && extralen > 0) {
+			pm2vi->cbSequenceHeader = extralen;
+			memcpy(&pm2vi->dwSequenceHeader[0], extra, extralen);
+		}
 	}
 
 	mt->subtype = FOURCCMap(pm2vi->hdr.bmiHeader.biCompression);
@@ -1902,7 +1935,7 @@ HRESULT CreateMPEG2VIfromMVC(CMediaType* mt, BITMAPINFOHEADER* pbmi, REFERENCE_T
 			}
 		}
 
-		if (i == extralen || i < 8) {
+		if (i >= extralen - 4 || i < 8) {
 			return E_FAIL;
 		}
 
@@ -2014,19 +2047,32 @@ HRESULT CreateAVCfromH264(CMediaType* mt)
 
 void CreateVorbisMediaType(CMediaType& mt, std::vector<CMediaType>& mts, DWORD Channels, DWORD SamplesPerSec, DWORD BitsPerSample, const BYTE* pData, size_t Count)
 {
+	if (!pData || Count == 0) {
+		return;
+	}
 	const BYTE* p = pData;
+	const BYTE* end = pData + Count;
 	std::vector<int> sizes;
-	int totalsize = 0;
+	size_t totalsize = 0;
 	for (BYTE n = *p++; n > 0; n--) {
 		int size = 0;
+		BYTE b = 0;
 		do {
-			size += *p;
-		} while (*p++ == 0xff);
+			if (p >= end) {
+				return;
+			}
+			b = *p++;
+			size += b;
+		} while (b == 0xff);
 		sizes.push_back(size);
 		totalsize += size;
 	}
-	sizes.push_back(Count - (p - pData) - totalsize);
-	totalsize += sizes[sizes.size()-1];
+	const size_t remaining = static_cast<size_t>(end - p);
+	if (totalsize > remaining) {
+		return;
+	}
+	sizes.push_back(static_cast<int>(remaining - totalsize));
+	totalsize += sizes.back();
 
 	if (sizes.size() == 3) {
 		mt.subtype          = MEDIASUBTYPE_Vorbis2;

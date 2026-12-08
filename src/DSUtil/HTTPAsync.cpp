@@ -192,7 +192,12 @@ void CHTTPAsync::Close()
 
 	m_header.Empty();
 	m_contentType.Empty();
+	m_contentEncoding.Empty();
 	m_lenght = 0;
+	m_bIsCompressed = false;
+	m_bSupportsRanges = false;
+	m_bIsGoogleMedia = false;
+	m_http_chunk = {};
 
 	m_bRequestComplete = TRUE;
 }
@@ -201,7 +206,8 @@ HRESULT CHTTPAsync::Connect(LPCWSTR lpszURL, DWORD dwTimeOut/* = INFINITE*/, LPC
 {
 	m_url_redirect_str.Empty();
 
-	for (;;) {
+	constexpr int kMaxRedirects = 10;
+	for (int redirectCount = 0; redirectCount < kMaxRedirects; ++redirectCount) {
 		Close();
 		m_bClosing = false;
 
@@ -329,7 +335,8 @@ HRESULT CHTTPAsync::SendRequest(LPCWSTR lpszCustomHeader/* = L""*/, DWORD dwTime
 		return S_FALSE;
 	}
 
-	for (;;) {
+	constexpr int kMaxSendRedirects = 10;
+	for (int redirectCount = 0; redirectCount < kMaxSendRedirects; ++redirectCount) {
 		ResetEvent(m_hRequestOpenedEvent);
 		ResetEvent(m_hRequestCompleteEvent);
 
@@ -425,6 +432,9 @@ HRESULT CHTTPAsync::SendRequest(LPCWSTR lpszCustomHeader/* = L""*/, DWORD dwTime
 		}
 
 		if (bNewRequestPath) {
+			if (redirectCount + 1 >= kMaxSendRedirects) {
+				return E_FAIL;
+			}
 			continue;
 		}
 
@@ -451,6 +461,8 @@ HRESULT CHTTPAsync::ReadInternal(PBYTE pBuffer, DWORD dwSizeToRead, DWORD& dwSiz
 	DWORD _dwSizeToRead = dwSizeToRead;
 
 	while (_dwSizeToRead) {
+		ResetEvent(m_hRequestCompleteEvent);
+
 		INTERNET_BUFFERS InetBuff = { sizeof(InetBuff) };
 		InetBuff.lpvBuffer = &pBuffer[_dwSizeRead];
 		InetBuff.dwBufferLength = _dwSizeToRead;
@@ -464,6 +476,9 @@ HRESULT CHTTPAsync::ReadInternal(PBYTE pBuffer, DWORD dwSizeToRead, DWORD& dwSiz
 			if (WaitForSingleObject(m_hRequestCompleteEvent, dwTimeOut) == WAIT_TIMEOUT) {
 				DLog(L"CHTTPAsync::ReadInternal() : InternetReadFileExW() - %u ms time out reached, exit", dwTimeOut);
 				m_bRequestComplete = FALSE;
+				// Cancel the pending async request so WinINet cannot write to stack InetBuff after return.
+				SAFE_INTERNET_CLOSE_HANDLE(m_hRequest);
+				WaitForSingleObject(m_hRequestCompleteEvent, 5000);
 				return E_FAIL;
 			}
 		}
@@ -532,7 +547,7 @@ HRESULT CHTTPAsync::SeekInternal(UINT64 position)
 
 HRESULT CHTTPAsync::RangeInternal(UINT64 start, UINT64 end)
 {
-	if (start >= end) {
+	if (start > end) {
 		return E_FAIL;
 	}
 
@@ -547,6 +562,9 @@ HRESULT CHTTPAsync::RangeInternal(UINT64 start, UINT64 end)
 HRESULT CHTTPAsync::Seek(UINT64 position)
 {
 	if (m_http_chunk.use) {
+		if (position >= m_lenght) {
+			return E_FAIL;
+		}
 		m_http_chunk.size = std::min(m_lenght - position, googlemedia_maximum_chunk_size);
 		m_http_chunk.start = m_http_chunk.read = position;
 		m_http_chunk.end = m_http_chunk.start + m_http_chunk.size;
@@ -564,7 +582,8 @@ bool CHTTPAsync::GetUncompressed(std::vector<BYTE>& buffer)
 		return false;
 	}
 
-	if (!m_lenght) {
+	constexpr UINT64 kMaxCompressedSize = 64ULL * 1024 * 1024;
+	if (!m_lenght || m_lenght > kMaxCompressedSize) {
 		return false;
 	}
 
@@ -576,15 +595,15 @@ bool CHTTPAsync::GetUncompressed(std::vector<BYTE>& buffer)
 		return false;
 	}
 
-	std::vector<BYTE> compressedData(m_lenght);
+	std::vector<BYTE> compressedData(static_cast<size_t>(m_lenght));
 	DWORD dwSizeRead = 0;
-	if (Read(compressedData.data(), m_lenght, dwSizeRead) != S_OK) {
+	if (Read(compressedData.data(), static_cast<DWORD>(m_lenght), dwSizeRead) != S_OK || dwSizeRead == 0) {
 		inflateEnd(&stream);
 		return false;
 	}
 
 	stream.next_in = compressedData.data();
-	stream.avail_in = static_cast<uInt>(compressedData.size());
+	stream.avail_in = static_cast<uInt>(dwSizeRead);
 
 	size_t n = 0;
 	do {
