@@ -43,7 +43,7 @@
 	if(SUCCEEDED(_hr) && _pMS && _fs != State_Stopped) \
 		_hr = _pMS->SetPositions(&_rtNow, AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning); \
  \
-	if(_fs == State_Running && _pMS) \
+	if(_fs == State_Running && _pMC) \
 		_pMC->Run(); \
 
 
@@ -626,8 +626,11 @@ HRESULT CStreamSwitcherInputPin::CompleteConnect(IPin* pReceivePin)
 
 		if (CComQIPtr<IFileSourceFilter> pFSF = pBF) {
 			WCHAR* pszName = nullptr;
-			AM_MEDIA_TYPE mt;
-			if (SUCCEEDED(pFSF->GetCurFile(&pszName, &mt)) && pszName) {
+			AM_MEDIA_TYPE mt = {};
+			if (SUCCEEDED(pFSF->GetCurFile(&pszName, &mt))) {
+				FreeMediaType(mt);
+			}
+			if (pszName) {
 				fileName = pszName;
 				CoTaskMemFree(pszName);
 
@@ -856,7 +859,9 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 	CAutoLock cAutoLock(&m_csReceive);
 
 	CStreamSwitcherOutputPin* pOut = m_pSSF->GetOutputPin();
-	ASSERT(pOut->GetConnected());
+	if (!pOut || !pOut->GetConnected()) {
+		return VFW_E_NOT_CONNECTED;
+	}
 
 	HRESULT hr = __super::Receive(pSample);
 	if (S_OK != hr) {
@@ -867,9 +872,20 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 		return pOut->Deliver(pSample);
 	}
 
+	IMemAllocator* pOutAllocator = pOut->CurrentAllocator();
+	if (!m_pAllocator || !pOutAllocator) {
+		return E_UNEXPECTED;
+	}
+
 	ALLOCATOR_PROPERTIES props, actual;
 	hr = m_pAllocator->GetProperties(&props);
-	hr = pOut->CurrentAllocator()->GetProperties(&actual);
+	if (FAILED(hr)) {
+		return hr;
+	}
+	hr = pOutAllocator->GetProperties(&actual);
+	if (FAILED(hr)) {
+		return hr;
+	}
 
 	long cbBuffer = pSample->GetActualDataLength();
 
@@ -877,12 +893,15 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 		pOut->SetMediaType(&m_mt);
 
 		CMediaType& out_mt = pOut->CurrentMediaType();
-		if (*out_mt.FormatType() == FORMAT_WaveFormatEx) {
-			WAVEFORMATEX* wfe = (WAVEFORMATEX*)m_mt.Format();
-			WAVEFORMATEX* out_wfe = (WAVEFORMATEX*)out_mt.Format();
-
-			cbBuffer *= out_wfe->nChannels * out_wfe->wBitsPerSample;
-			cbBuffer /= wfe->nChannels * wfe->wBitsPerSample;
+		if (*out_mt.FormatType() == FORMAT_WaveFormatEx && out_mt.pbFormat && out_mt.cbFormat >= sizeof(WAVEFORMATEX)
+				&& *m_mt.FormatType() == FORMAT_WaveFormatEx && m_mt.pbFormat && m_mt.cbFormat >= sizeof(WAVEFORMATEX)) {
+			const WAVEFORMATEX* wfe = (const WAVEFORMATEX*)m_mt.Format();
+			const WAVEFORMATEX* out_wfe = (const WAVEFORMATEX*)out_mt.Format();
+			const int64_t denom = (int64_t)wfe->nChannels * wfe->wBitsPerSample;
+			if (denom > 0) {
+				const int64_t scaled = ((int64_t)cbBuffer * out_wfe->nChannels * out_wfe->wBitsPerSample) / denom;
+				cbBuffer = (long)std::clamp<int64_t>(scaled, 0, LONG_MAX);
+			}
 		}
 
 		m_pSSF->m_bInputPinChanged = false;
@@ -911,7 +930,7 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 		}
 
 		//props.cbBuffer = cbBuffer * 3 / 2;
-		props.cbBuffer = cbBuffer * 2;
+		props.cbBuffer = (cbBuffer > LONG_MAX / 2) ? LONG_MAX : cbBuffer * 2;
 
 		if (actual.cbAlign != props.cbAlign
 				|| actual.cbPrefix != props.cbPrefix
@@ -919,9 +938,11 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 				|| actual.cbBuffer < props.cbBuffer) {
 			hr = pOut->DeliverBeginFlush();
 			hr = pOut->DeliverEndFlush();
-			hr = pOut->CurrentAllocator()->Decommit();
-			hr = pOut->CurrentAllocator()->SetProperties(&props, &actual);
-			hr = pOut->CurrentAllocator()->Commit();
+			if (FAILED(hr = pOutAllocator->Decommit())
+					|| FAILED(hr = pOutAllocator->SetProperties(&props, &actual))
+					|| FAILED(hr = pOutAllocator->Commit())) {
+				return hr;
+			}
 		}
 	}
 
@@ -932,6 +953,10 @@ STDMETHODIMP CStreamSwitcherInputPin::Receive(IMediaSample* pSample)
 
 	pmt = nullptr;
 	if (bFormatChanged || S_OK == pOutSample->GetMediaType(&pmt)) {
+		if (pmt) {
+			DeleteMediaType(pmt);
+			pmt = nullptr;
+		}
 		pOutSample->SetMediaType(&pOut->CurrentMediaType());
 		DLog(L"CStreamSwitcherInputPin::Receive(): output media type changed");
 	}
@@ -1018,20 +1043,26 @@ STDMETHODIMP CStreamSwitcherOutputPin::NonDelegatingQueryInterface(REFIID riid, 
 	*ppv = nullptr;
 
 	if (riid == IID_IMediaPosition || riid == IID_IMediaSeeking) {
-		if (m_pStreamSwitcherPassThru == nullptr) {
-			HRESULT hr = S_OK;
-			m_pStreamSwitcherPassThru = (IUnknown*)(INonDelegatingUnknown*)
-										DNew CStreamSwitcherPassThru(GetOwner(), &hr, static_cast<CStreamSwitcherFilter*>(m_pFilter));
+		CComPtr<IUnknown> pPassThru;
+		{
+			CAutoLock cAutoLock(&m_pSSF->m_csState);
+			if (m_pStreamSwitcherPassThru == nullptr) {
+				HRESULT hr = S_OK;
+				m_pStreamSwitcherPassThru = (IUnknown*)(INonDelegatingUnknown*)
+											DNew CStreamSwitcherPassThru(GetOwner(), &hr, static_cast<CStreamSwitcherFilter*>(m_pFilter));
 
-			if (!m_pStreamSwitcherPassThru) {
-				return E_OUTOFMEMORY;
+				if (!m_pStreamSwitcherPassThru) {
+					return E_OUTOFMEMORY;
+				}
+				if (FAILED(hr)) {
+					m_pStreamSwitcherPassThru.Release();
+					return hr;
+				}
 			}
-			if (FAILED(hr)) {
-				return hr;
-			}
+			pPassThru = m_pStreamSwitcherPassThru;
 		}
 
-		return m_pStreamSwitcherPassThru->QueryInterface(riid, ppv);
+		return pPassThru->QueryInterface(riid, ppv);
 	}
 	/*
 		else if(riid == IID_IStreamBuilder)
@@ -1085,16 +1116,18 @@ HRESULT CStreamSwitcherOutputPin::DecideBufferSize(IMemAllocator* pAllocator, AL
 		pProperties->cBuffers = 8;
 	}
 
-	if (*m_mt.FormatType() == FORMAT_WaveFormatEx) {
-		long cbBuffer = pProperties->cbBuffer;
-		WAVEFORMATEX* wfe = (WAVEFORMATEX*)m_mt.Format();
-		WAVEFORMATEX* in_wfe = (WAVEFORMATEX*)pIn->CurrentMediaType().Format();
-
-		cbBuffer *= wfe->nChannels * wfe->wBitsPerSample;
-		cbBuffer /= in_wfe->nChannels * in_wfe->wBitsPerSample;
-
-		if (cbBuffer > pProperties->cbBuffer) {
-			pProperties->cbBuffer = cbBuffer;
+	const CMediaType& in_mt = pIn->CurrentMediaType();
+	if (*m_mt.FormatType() == FORMAT_WaveFormatEx && m_mt.pbFormat && m_mt.cbFormat >= sizeof(WAVEFORMATEX)
+			&& *in_mt.FormatType() == FORMAT_WaveFormatEx && in_mt.pbFormat && in_mt.cbFormat >= sizeof(WAVEFORMATEX)) {
+		const WAVEFORMATEX* wfe = (const WAVEFORMATEX*)m_mt.Format();
+		const WAVEFORMATEX* in_wfe = (const WAVEFORMATEX*)in_mt.Format();
+		const int64_t denom = (int64_t)in_wfe->nChannels * in_wfe->wBitsPerSample;
+		if (denom > 0) {
+			const int64_t scaled = ((int64_t)pProperties->cbBuffer * wfe->nChannels * wfe->wBitsPerSample) / denom;
+			const long cbBuffer = (long)std::clamp<int64_t>(scaled, 0, LONG_MAX);
+			if (cbBuffer > pProperties->cbBuffer) {
+				pProperties->cbBuffer = cbBuffer;
+			}
 		}
 	}
 
@@ -1150,7 +1183,10 @@ HRESULT CStreamSwitcherOutputPin::CompleteConnect(IPin* pReceivePin)
 			&& SUCCEEDED(pIn->GetConnected()->ConnectionMediaType(&mt))) {
 		m_pSSF->TransformMediaType(mt, m_bForce16Bit);
 		if (m_mt != mt) {
-			if (auto clsid = GetCLSID(pReceivePin); clsid != CLSID_MpcAudioRenderer && clsid != CLSID_SanearAudioRenderer) {
+			if (auto clsid = GetCLSID(pReceivePin);
+					clsid != CLSID_MpcAudioRenderer
+					&& clsid != GUIDFromCString(L"{54C37E17-BE59-4ADB-B338-D2F04BD2A0A5}")
+					&& clsid != CLSID_SanearAudioRenderer) {
 				if (pIn->GetConnected()->QueryAccept(&m_mt) == S_OK) {
 					hr = m_pFilter->ReconnectPin(pIn->GetConnected(), &m_mt);
 				} else {
@@ -1498,12 +1534,15 @@ HRESULT CStreamSwitcherFilter::Transform(IMediaSample* pIn, IMediaSample* pOut)
 	long len = pIn->GetActualDataLength();
 	long size = pOut->GetSize();
 
-	if (!pDataIn || !pDataOut /*|| len > size || len <= 0*/) {
+	if (!pDataIn || !pDataOut || len < 0 || size < 0) {
 		return S_FALSE; // FIXME
 	}
 
-	memcpy(pDataOut, pDataIn, std::min(len, size));
-	pOut->SetActualDataLength(std::min(len, size));
+	const long copyLen = std::min(len, size);
+	if (copyLen > 0) {
+		memcpy(pDataOut, pDataIn, copyLen);
+	}
+	pOut->SetActualDataLength(copyLen);
 
 	return S_OK;
 }
@@ -1578,9 +1617,10 @@ STDMETHODIMP CStreamSwitcherFilter::Info(long lIndex, AM_MEDIA_TYPE** ppmt, DWOR
 				if (SUCCEEDED(hr)) {
 					for (long i = 0; i < (long)cStreams; i++) {
 						AM_MEDIA_TYPE* pmt = nullptr;
-						DWORD dwFlags;
+						DWORD dwFlags = 0;
+						LCID lcid = 0;
 						LPWSTR pszName = nullptr;
-						hr = pSSF->Info(i, &pmt, &dwFlags, plcid, nullptr, &pszName, nullptr, nullptr);
+						hr = pSSF->Info(i, &pmt, &dwFlags, &lcid, nullptr, &pszName, nullptr, nullptr);
 						if (SUCCEEDED(hr) && pmt && pmt->majortype == MEDIATYPE_Audio) {
 							if (lIndex == 0) {
 
@@ -1592,6 +1632,10 @@ STDMETHODIMP CStreamSwitcherFilter::Info(long lIndex, AM_MEDIA_TYPE** ppmt, DWOR
 
 								if (pdwFlags) {
 									*pdwFlags = (m_pInput == pInputPin) ? dwFlags : 0;
+								}
+
+								if (plcid) {
+									*plcid = lcid;
 								}
 
 								if (pdwGroup) {
@@ -1655,6 +1699,10 @@ STDMETHODIMP CStreamSwitcherFilter::Info(long lIndex, AM_MEDIA_TYPE** ppmt, DWOR
 		return E_INVALIDARG;
 	}
 
+	if (ppObject) {
+		*ppObject = nullptr;
+	}
+
 	if (ppUnk) {
 		*ppUnk = nullptr;
 	}
@@ -1708,6 +1756,7 @@ STDMETHODIMP CStreamSwitcherFilter::Enable(long lIndex, DWORD dwFlags)
 	}
 
 	if (!pNewInputPin) {
+		ResumeGraph;
 		return E_INVALIDARG;
 	}
 

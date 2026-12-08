@@ -90,7 +90,14 @@ redo:
 			const int predict = m_prediction[m_predictor];
 			m_predictor = (m_predictor >> 1) | 0x800;
 			if (predict >= 8) {
-				m_vol += (++m_rising < 128) ? 1 : m_stepping;
+				const int max_vol = m_stepping_vol * 256;
+				if (m_rising < 128) {
+					++m_rising;
+				}
+				const int step = (m_rising < 128) ? 1 : m_stepping;
+				if (m_vol < max_vol) {
+					m_vol = std::min(m_vol + step, max_vol);
+				}
 			}
 		}
 	}
@@ -123,13 +130,16 @@ int CAudioNormalizer::Process(float *samples, unsigned numsamples, unsigned nch)
 
 void CAudioNormalizer::SetParam(int Level, bool Boost, int Steping)
 {
-	m_level = Level;
+	m_level = std::clamp(Level, 0, 100);
 	m_boost = Boost;
+	Steping = std::clamp(Steping, 1, 15);
 	if (m_stepping != Steping) {
-		m_vol = (m_vol << Steping) / (1 << m_stepping);
+		const int64_t new_vol = ((int64_t)m_vol << Steping) / (1LL << m_stepping);
 
 		m_stepping = Steping;
 		m_stepping_vol = 1 << m_stepping;
+		const int64_t max_vol = (int64_t)m_stepping_vol * 256;
+		m_vol = (int)std::clamp<int64_t>(new_vol, 1, max_vol);
 	}
 }
 
@@ -155,7 +165,11 @@ CAudioAutoVolume::~CAudioAutoVolume()
 
 int CAudioAutoVolume::Process(float *samples, int numsamples, int nch)
 {
-	const size_t allsamples = numsamples * nch;
+	if (!samples || numsamples <= 0 || nch <= 0 || nch > 8) {
+		return 0;
+	}
+
+	const size_t allsamples = (size_t)numsamples * nch;
 	for (size_t k = 0; k < allsamples; k++) {
 		samples[k] *= INT16_MAX;
 	}
@@ -198,6 +212,10 @@ void CAudioAutoVolume::calc_power_level(float *samples, int numsamples, int nch)
 	double sum[8];
 	float *data = samples;
 
+	if (!samples || numsamples <= 0 || nch <= 0 || nch > (int)std::size(sum)) {
+		return;
+	}
+
 	for (channel = 0; channel < nch; ++channel)
 	{
 		sum[channel] = 0.0;
@@ -237,6 +255,10 @@ void CAudioAutoVolume::calc_power_level(float *samples, int numsamples, int nch)
 
 void CAudioAutoVolume::adjust_gain(float *samples, int numsamples, int nch, double gain)
 {
+	if (!samples || numsamples <= 0 || nch <= 0 || nch > 8) {
+		return;
+	}
+
 	float *data = samples;
 	int i = 0;
 #define NO_GAIN 0.01
@@ -301,7 +323,7 @@ void CAudioAutoVolume::SmoothAddSample(smooth_t *sm, double sample)
 
 double CAudioAutoVolume::SmoothGetMax(smooth_t *sm)
 {
-	if (sm == nullptr) return -1.0;
+	if (sm == nullptr || sm->used <= 0 || sm->size <= 0) return -1.0;
 
 	{
 		int i = 0;
