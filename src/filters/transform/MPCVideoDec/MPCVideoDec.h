@@ -245,6 +245,8 @@ private:
 	void          StopSWPipeline();
 	void          FlushSWPipeline();
 	void          DrainSWPipeline();
+	bool          WaitSWPipelineIdle(const DWORD dwTimeout);
+	void          DiscardQueuedSWFrames();
 	void          PushSWFrame(SWPipelineFrame frame);
 	static DWORD  WINAPI SWDeliverThreadProc(LPVOID pParam);
 	DWORD         SWDeliverThread();
@@ -264,7 +266,7 @@ private:
 	HRESULT			DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtStartIn, REFERENCE_TIME rtStopIn, BOOL bPreroll = FALSE);
 	HRESULT			ParseInternal(const BYTE *buffer, int buflen, REFERENCE_TIME rtStartIn, REFERENCE_TIME rtStopIn, BOOL bPreroll);
 	HRESULT			Decode(const BYTE *buffer, int buflen, REFERENCE_TIME rtStartIn, REFERENCE_TIME rtStopIn, BOOL bSyncPoint = FALSE, BOOL bPreroll = FALSE);
-	HRESULT			ChangeOutputMediaFormat(int nType);
+	HRESULT			ChangeOutputMediaFormat(int nType, const bool bDrainSWPipeline = true);
 	void			SetDXVAState();
 
 	void			SetThreadCount();

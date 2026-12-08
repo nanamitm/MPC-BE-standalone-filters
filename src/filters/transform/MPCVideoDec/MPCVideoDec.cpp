@@ -2019,15 +2019,36 @@ void CMPCVideoDecFilter::FlushSWPipeline()
 
 void CMPCVideoDecFilter::DrainSWPipeline()
 {
-	if (!m_hSWDeliverThread) return;
+	WaitSWPipelineIdle(INFINITE);
+}
 
+bool CMPCVideoDecFilter::WaitSWPipelineIdle(const DWORD dwTimeout)
+{
+	if (!m_hSWDeliverThread) return true;
+
+	const ULONGLONG start = GetTickCount64();
 	for (;;) {
 		{
 			CAutoLock lock(&m_csSWPipeline);
-			if (m_swPipelineQueue.empty() && !m_bSWPipelineDelivering) break;
+			if (m_swPipelineQueue.empty() && !m_bSWPipelineDelivering) return true;
+		}
+		if (dwTimeout != INFINITE && GetTickCount64() - start >= dwTimeout) {
+			return false;
 		}
 		Sleep(1);
 	}
+}
+
+void CMPCVideoDecFilter::DiscardQueuedSWFrames()
+{
+	if (!m_hSWDeliverThread) return;
+
+	CAutoLock lock(&m_csSWPipeline);
+	while (!m_swPipelineQueue.empty()) {
+		av_frame_free(&m_swPipelineQueue.front().pFrame);
+		m_swPipelineQueue.pop_front();
+	}
+	SetEvent(m_hSWQueueNotFull);
 }
 
 void CMPCVideoDecFilter::PushSWFrame(SWPipelineFrame frame)
@@ -4552,7 +4573,7 @@ HRESULT CMPCVideoDecFilter::Decode(const BYTE *buffer, int buflen, REFERENCE_TIM
 // change colorspace details/output media format
 // 1 - change swscaler colorspace details
 // 2 - change output media format
-HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
+HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType, const bool bDrainSWPipeline/* = true*/)
 {
 	HRESULT hr = S_OK;
 
@@ -4562,7 +4583,9 @@ HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
 
 	// Drain SW worker before updating format converter or output media type
 	if (nType >= 1) {
-		DrainSWPipeline();
+		if (bDrainSWPipeline) {
+			DrainSWPipeline();
+		}
 		m_FormatConverter.SetOptions(m_nSwRGBLevels);
 	}
 
@@ -5399,9 +5422,15 @@ STDMETHODIMP CMPCVideoDecFilter::SetSwRefresh(int nValue)
 
 	if (nValue &&
 			((m_pAVCtx && m_nDecoderMode == MODE_SOFTWARE) || m_pMSDKDecoder)) {
-		CAutoLock cReceiveLock(&m_csReceive);
-		DrainSWPipeline();
-		ChangeOutputMediaFormat(nValue);
+		// Called from the UI thread: never wait without limit for the SW worker,
+		// it can be blocked in the renderer for as long as the graph is paused.
+		// Drop frames that are queued but not delivered yet, then give a frame
+		// that is being converted/delivered a bounded time to finish.
+		DiscardQueuedSWFrames();
+		if (!WaitSWPipelineIdle(500)) {
+			DLog(L"CMPCVideoDecFilter::SetSwRefresh() : SW worker still delivering (graph paused?), continuing");
+		}
+		ChangeOutputMediaFormat(nValue, false);
 	}
 	return S_OK;
 }
