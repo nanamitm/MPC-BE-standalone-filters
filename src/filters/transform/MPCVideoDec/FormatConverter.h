@@ -128,6 +128,9 @@ private:
 	void*			m_pTempBuffer = nullptr;
 	size_t			m_nTempBufferSize = 0;
 
+	void*			m_pSwsTempBuffer = nullptr;
+	size_t			m_nSwsTempBufferSize = 0;
+
 	int				m_nCPUFlag = 0;
 
 	unsigned		m_RequiredAlignment = 0; // in bytes
@@ -136,6 +139,7 @@ private:
 
 	// allocates an aligned buffer with padding
 	void* GetTempBuffer(const size_t size);
+	void* GetSwsTempBuffer(const size_t size);
 
 	bool InitSWSContext();
 	void UpdateSWSContext();
@@ -205,6 +209,7 @@ public:
 	void SetOptions(const int rgblevels);
 
 	MPCPixelFormat GetOutPixFormat() { return m_out_pixfmt; }
+	size_t GetDstBufferSize() const;
 
 	bool Converting(BYTE* dst, const AVFrame* pFrame);
 	bool Converting(BYTE* dst, const uint8_t* (&srcData)[4], const ptrdiff_t (&srcStride)[4]);

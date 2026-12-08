@@ -212,7 +212,7 @@ HRESULT CBaseVideoFilter::ReconnectOutput(int width, int height, bool bForce/* =
 
 		auto pBMI         = &vih2->bmiHeader;
 		pBMI->biWidth     = width;
-		pBMI->biHeight    = height;
+		pBMI->biHeight    = (pBMI->biCompression == BI_RGB && pBMI->biHeight < 0) ? -height : height;
 		pBMI->biSizeImage = DIBSIZE(*pBMI);
 
 		HRESULT hrQA = m_pOutput->GetConnected()->QueryAccept(&mt);
@@ -396,20 +396,20 @@ HRESULT CBaseVideoFilter::GetMediaType(int iPosition, CMediaType* pmt)
 
 	const CMediaType& mtInput = m_pInput->CurrentMediaType();
 
-	// these fields have the same field offset in all four structs
-	((VIDEOINFOHEADER*)pmt->Format())->AvgTimePerFrame = ((VIDEOINFOHEADER*)mtInput.Format())->AvgTimePerFrame;
-	((VIDEOINFOHEADER*)pmt->Format())->dwBitRate       = ((VIDEOINFOHEADER*)mtInput.Format())->dwBitRate;
-	((VIDEOINFOHEADER*)pmt->Format())->dwBitErrorRate  = ((VIDEOINFOHEADER*)mtInput.Format())->dwBitErrorRate;
-
 	pmt->SetSampleSize(bihOut.biSizeImage);
 
 	{
-		// copy source and target rectangles from input pin
+		// copy timing and source/target rectangles from input pin
 		VIDEOINFOHEADER* vih      = (VIDEOINFOHEADER*)pmt->Format();
 		VIDEOINFOHEADER* vihInput = (VIDEOINFOHEADER*)mtInput.Format();
 
 		ASSERT(vih);
-		if (vihInput) {
+		if (vihInput && mtInput.FormatLength() >= sizeof(VIDEOINFOHEADER)) {
+			// these fields have the same field offset in all four structs
+			vih->AvgTimePerFrame = vihInput->AvgTimePerFrame;
+			vih->dwBitRate       = vihInput->dwBitRate;
+			vih->dwBitErrorRate  = vihInput->dwBitErrorRate;
+
 			vih->rcSource = vihInput->rcSource;
 			vih->rcTarget = vihInput->rcTarget;
 

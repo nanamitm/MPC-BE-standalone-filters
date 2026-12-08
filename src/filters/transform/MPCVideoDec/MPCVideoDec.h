@@ -222,13 +222,14 @@ private:
 
 	// === SW decode pipeline (decode thread → convert/deliver worker thread)
 	struct SWPipelineFrame {
-		AVFrame*             pFrame       = nullptr;
-		REFERENCE_TIME       rtStart      = 0;
-		REFERENCE_TIME       rtStop       = 0;
-		bool                 bSampleTime  = false;
+		AVFrame*             pFrame          = nullptr;
+		REFERENCE_TIME       rtStart         = 0;
+		REFERENCE_TIME       rtStop          = 0;
+		REFERENCE_TIME       rtFrameDuration = 0;
+		bool                 bSampleTime     = false;
 		DXVA2_ExtendedFormat dxvaExtFormat{};
-		int                  width        = 0;
-		int                  height       = 0;
+		int                  width           = 0;
+		int                  height          = 0;
 	};
 	static const int         SW_PIPELINE_MAX_QUEUE = 4;
 	std::deque<SWPipelineFrame> m_swPipelineQueue;
@@ -237,11 +238,13 @@ private:
 	HANDLE                   m_hSWQueueNotFull  = nullptr;  // auto-reset: queue has space
 	HANDLE                   m_hSWDeliverExit   = nullptr;  // manual-reset: thread stop
 	HANDLE                   m_hSWDeliverThread = nullptr;
-	volatile bool            m_bSWPipelineFlushing = false;
+	bool                     m_bSWPipelineFlushing   = false;
+	bool                     m_bSWPipelineDelivering = false;
 
 	void          StartSWPipeline();
 	void          StopSWPipeline();
 	void          FlushSWPipeline();
+	void          DrainSWPipeline();
 	void          PushSWFrame(SWPipelineFrame frame);
 	static DWORD  WINAPI SWDeliverThreadProc(LPVOID pParam);
 	DWORD         SWDeliverThread();

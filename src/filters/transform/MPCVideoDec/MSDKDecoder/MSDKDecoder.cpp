@@ -40,17 +40,17 @@ extern "C" {
 #include "../MPCVideoDec.h"
 #include "DSUtil/pixconv/pixconv_sse2_templates.h"
 
-inline void CopyEverySecondLineSSE2(uint8_t* dst, uint8_t* src1, uint8_t* src2, ptrdiff_t linesize, unsigned lines)
+inline void CopyEverySecondLineSSE2(uint8_t* dst, uint8_t* src1, uint8_t* src2, ptrdiff_t dstLinesize, ptrdiff_t srcLinesize, ptrdiff_t copyWidth, unsigned lines)
 {
-  for (unsigned i = 0; i < lines; i++) {
-    PIXCONV_MEMCPY_ALIGNED(dst, src1, linesize)
-    dst += linesize;
-    src1 += linesize * 2;
+  for (unsigned line = 0; line < lines; line++) {
+    PIXCONV_MEMCPY_ALIGNED(dst, src1, copyWidth)
+    dst += dstLinesize;
+    src1 += srcLinesize * 2;
   }
-  for (unsigned i = 0; i < lines; i++) {
-    PIXCONV_MEMCPY_ALIGNED(dst, src2, linesize)
-    dst += linesize;
-    src2 += linesize * 2;
+  for (unsigned line = 0; line < lines; line++) {
+    PIXCONV_MEMCPY_ALIGNED(dst, src2, copyWidth)
+    dst += dstLinesize;
+    src2 += srcLinesize * 2;
   }
 }
 
@@ -210,9 +210,9 @@ void CMSDKDecoder::DestroyDecoder(bool bFull)
   }
 
   // delete MVC sequence buffers
-  SAFE_DELETE(m_mfxExtMVCSeq.View);
-  SAFE_DELETE(m_mfxExtMVCSeq.ViewId);
-  SAFE_DELETE(m_mfxExtMVCSeq.OP);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.View);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.ViewId);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.OP);
 
   m_nMP4NALUSize = 0;
 
@@ -624,9 +624,17 @@ HRESULT CMSDKDecoder::DeliverOutput(MVCBuffer * pBaseView, MVCBuffer * pExtraVie
 
     if (m_iOutputMode == MVC_OUTPUT_HalfTopBottom
         || (m_iOutputMode == MVC_OUTPUT_Auto && !bMediaSample3DSupport)) {
-      if (!m_pFrame->data[0] && av_frame_get_buffer(m_pFrame, 64) < 0) {
-        hr = E_POINTER;
-        goto error;
+      if (m_pFrame->buf[0] == nullptr) {
+        av_frame_unref(m_pFrame);
+        m_pFrame->format      = AV_PIX_FMT_NV12;
+        m_pFrame->width       = width;
+        m_pFrame->height      = height;
+        m_pFrame->colorspace  = AVCOL_SPC_UNSPECIFIED;
+        m_pFrame->color_range = AVCOL_RANGE_UNSPECIFIED;
+        if (av_frame_get_buffer(m_pFrame, 64) < 0) {
+          hr = E_POINTER;
+          goto error;
+        }
       }
 
       const ptrdiff_t linesize = pBaseView->surface.Data.PitchLow;
@@ -639,22 +647,33 @@ HRESULT CMSDKDecoder::DeliverOutput(MVCBuffer * pBaseView, MVCBuffer * pExtraVie
       uint8_t* dst = m_pFrame->data[0];
       uint8_t* srcBase = swapLR ? pExtraView->surface.Data.Y : pBaseView->surface.Data.Y;
       uint8_t* srcExtra = (swapLR ? pBaseView->surface.Data.Y : pExtraView->surface.Data.Y) + linesize;
+      const ptrdiff_t copyWidthY = std::min<ptrdiff_t>(m_pFrame->linesize[0], linesize);
 
-      CopyEverySecondLineSSE2(dst, srcBase, srcExtra, linesize, height / 2);
+      CopyEverySecondLineSSE2(dst, srcBase, srcExtra, m_pFrame->linesize[0], linesize, copyWidthY, height / 2);
 
       // color
       dst  = m_pFrame->data[1];
       srcBase  = swapLR ? pExtraView->surface.Data.UV : pBaseView->surface.Data.UV;
       srcExtra = (swapLR ? pBaseView->surface.Data.UV : pExtraView->surface.Data.UV) + linesize;
+      const ptrdiff_t copyWidthUV = std::min<ptrdiff_t>(m_pFrame->linesize[1], linesize);
 
-      CopyEverySecondLineSSE2(dst, srcBase, srcExtra, linesize, height / 4);
+      CopyEverySecondLineSSE2(dst, srcBase, srcExtra, m_pFrame->linesize[1], linesize, copyWidthUV, height / 4);
     }
     else if (m_iOutputMode == MVC_OUTPUT_TopBottom) {
-      if (!m_pFrame->data[0] && av_frame_get_buffer(m_pFrame, 64) < 0) {
-        hr = E_POINTER;
-        goto error;
+      if (m_pFrame->buf[0] == nullptr) {
+        av_frame_unref(m_pFrame);
+        m_pFrame->format      = AV_PIX_FMT_NV12;
+        m_pFrame->width       = width;
+        m_pFrame->height      = height;
+        m_pFrame->colorspace  = AVCOL_SPC_UNSPECIFIED;
+        m_pFrame->color_range = AVCOL_RANGE_UNSPECIFIED;
+        if (av_frame_get_buffer(m_pFrame, 64) < 0) {
+          hr = E_POINTER;
+          goto error;
+        }
       }
 
+      const ptrdiff_t linesize = pBaseView->surface.Data.PitchLow;
       bool swapLR = !!m_pFilter->m_MVC_Base_View_R_flag;
       if (m_bSwapLR) {
         swapLR = !swapLR;
@@ -664,19 +683,29 @@ HRESULT CMSDKDecoder::DeliverOutput(MVCBuffer * pBaseView, MVCBuffer * pExtraVie
       uint8_t* dst = m_pFrame->data[0];
       uint8_t* srcBase = swapLR ? pExtraView->surface.Data.Y : pBaseView->surface.Data.Y;
       uint8_t* srcExtra = swapLR ? pBaseView->surface.Data.Y : pExtraView->surface.Data.Y;
-
-      ptrdiff_t planesize = pBaseView->surface.Data.PitchLow * height / 2;
-      PIXCONV_MEMCPY_ALIGNED(dst, srcBase, planesize);
-      PIXCONV_MEMCPY_ALIGNED(dst + planesize, srcExtra, planesize);
+      const ptrdiff_t dstLinesizeY = m_pFrame->linesize[0];
+      const ptrdiff_t copyWidthY = std::min<ptrdiff_t>(dstLinesizeY, linesize);
+      const int halfHeight = height / 2;
+      for (int line = 0; line < halfHeight; line++) {
+        PIXCONV_MEMCPY_ALIGNED(dst + line * dstLinesizeY, srcBase + line * linesize, copyWidthY);
+      }
+      for (int line = 0; line < halfHeight; line++) {
+        PIXCONV_MEMCPY_ALIGNED(dst + (halfHeight + line) * dstLinesizeY, srcExtra + line * linesize, copyWidthY);
+      }
 
       // color
       dst  = m_pFrame->data[1];
       srcBase  = swapLR ? pExtraView->surface.Data.UV : pBaseView->surface.Data.UV;
       srcExtra = swapLR ? pBaseView->surface.Data.UV : pExtraView->surface.Data.UV;
-
-      planesize /= 2;
-      PIXCONV_MEMCPY_ALIGNED(dst, srcBase, planesize);
-      PIXCONV_MEMCPY_ALIGNED(dst + planesize, srcExtra, planesize);
+      const ptrdiff_t dstLinesizeUV = m_pFrame->linesize[1];
+      const ptrdiff_t copyWidthUV = std::min<ptrdiff_t>(dstLinesizeUV, linesize);
+      const int quarterHeight = height / 4;
+      for (int line = 0; line < quarterHeight; line++) {
+        PIXCONV_MEMCPY_ALIGNED(dst + line * dstLinesizeUV, srcBase + line * linesize, copyWidthUV);
+      }
+      for (int line = 0; line < quarterHeight; line++) {
+        PIXCONV_MEMCPY_ALIGNED(dst + (quarterHeight + line) * dstLinesizeUV, srcExtra + line * linesize, copyWidthUV);
+      }
     }
     else {
       allocateFrame(true);
@@ -919,9 +948,9 @@ HRESULT CMSDKDecoder::Decode(const BYTE *buffer, int buflen, REFERENCE_TIME rtSt
 HRESULT CMSDKDecoder::AllocateMVCExtBuffers()
 {
   mfxU32 i;
-  SAFE_DELETE(m_mfxExtMVCSeq.View);
-  SAFE_DELETE(m_mfxExtMVCSeq.ViewId);
-  SAFE_DELETE(m_mfxExtMVCSeq.OP);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.View);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.ViewId);
+  SAFE_DELETE_ARRAY(m_mfxExtMVCSeq.OP);
 
   m_mfxExtMVCSeq.View = new mfxMVCViewDependency[m_mfxExtMVCSeq.NumView];
   CheckPointer(m_mfxExtMVCSeq.View, E_OUTOFMEMORY);
