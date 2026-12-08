@@ -375,7 +375,7 @@ CMpcAudioRenderer::CMpcAudioRenderer(LPUNKNOWN punk, HRESULT *phr)
 		}
 
 		if (SUCCEEDED(hr)) {
-			m_pMMDeviceEnumerator->RegisterEndpointNotificationCallback(this);
+			m_bNotificationRegistered = SUCCEEDED(m_pMMDeviceEnumerator->RegisterEndpointNotificationCallback(this));
 		}
 	}
 }
@@ -384,14 +384,19 @@ CMpcAudioRenderer::~CMpcAudioRenderer()
 {
 	DLog(L"CMpcAudioRenderer::~CMpcAudioRenderer()");
 
-	m_pMMDeviceEnumerator->UnregisterEndpointNotificationCallback(this);
+	if (m_pMMDeviceEnumerator && m_bNotificationRegistered) {
+		m_pMMDeviceEnumerator->UnregisterEndpointNotificationCallback(this);
+		m_bNotificationRegistered = false;
+	}
 
 	EndReleaseTimer();
 
 	StopRendererThread();
 	CloseSpatial();
-	m_pSyncClock->UnSlave();
-	SAFE_DELETE(m_pSyncClock);
+	if (m_pSyncClock) {
+		m_pSyncClock->UnSlave();
+		SAFE_DELETE(m_pSyncClock);
+	}
 	if (m_bIsAudioClientStarted && m_pAudioClient) {
 		m_pAudioClient->Stop();
 	}
@@ -548,6 +553,8 @@ STDMETHODIMP CMpcAudioRenderer::NonDelegatingQueryInterface(REFIID riid, void **
 		return GetInterface(static_cast<ISpecifyPropertyPages2*>(this), ppv);
 	} else if (riid == __uuidof(IMpcAudioRendererSpatial)) {
 		return GetInterface(static_cast<IMpcAudioRendererSpatial*>(this), ppv);
+	} else if (riid == __uuidof(IMpcAudioRendererStatus)) {
+		return GetInterface(static_cast<IMpcAudioRendererStatus*>(this), ppv);
 	} else if (riid == __uuidof(IMpcAudioRendererFilter)) {
 		return GetInterface(static_cast<IMpcAudioRendererFilter*>(this), ppv);
 	}
@@ -577,7 +584,10 @@ HRESULT CMpcAudioRenderer::SetMediaType(const CMediaType *pmt)
 		CAutoLock lock(&m_csRender);
 		CloseSpatial();
 		WasapiFlush();
-		SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+		{
+			CAutoLock cPropsLock(&m_csProps);
+			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+		}
 		m_is22Point2 = pmt->subtype == MEDIASUBTYPE_MPC_22POINT2;
 		m_DeviceModeCurrent = m_DeviceMode;
 		m_spatialFailed = false;
@@ -894,6 +904,8 @@ STDMETHODIMP CMpcAudioRenderer::put_Volume(long lVolume)
 
 STDMETHODIMP CMpcAudioRenderer::get_Volume(long *plVolume)
 {
+	CheckPointer(plVolume, E_POINTER);
+
 	*plVolume = m_lVolume;
 
 	return S_OK;
@@ -921,6 +933,8 @@ STDMETHODIMP CMpcAudioRenderer::put_Balance(long lBalance)
 
 STDMETHODIMP CMpcAudioRenderer::get_Balance(long *plBalance)
 {
+	CheckPointer(plBalance, E_POINTER);
+
 	*plBalance = m_lBalance;
 
 	return S_OK;
@@ -1060,7 +1074,7 @@ STDMETHODIMP CMpcAudioRenderer::Info(long lIndex, AM_MEDIA_TYPE** ppmt, DWORD* p
 		return E_FAIL;
 	}
 
-	if (lIndex >= (long)deviceList.size()) {
+	if (lIndex < 0 || lIndex >= (long)deviceList.size()) {
 		return S_FALSE;
 	}
 
@@ -1111,7 +1125,7 @@ STDMETHODIMP CMpcAudioRenderer::Enable(long lIndex, DWORD dwFlags)
 		return E_FAIL;
 	}
 
-	if (lIndex >= (long)deviceList.size()) {
+	if (lIndex < 0 || lIndex >= (long)deviceList.size()) {
 		return S_FALSE;
 	}
 
@@ -1310,12 +1324,54 @@ STDMETHODIMP_(UINT) CMpcAudioRenderer::GetMode()
 
 STDMETHODIMP CMpcAudioRenderer::GetStatus(WAVEFORMATEX** ppWfxIn, WAVEFORMATEX** ppWfxOut)
 {
+	CheckPointer(ppWfxIn, E_POINTER);
+	CheckPointer(ppWfxOut, E_POINTER);
+
 	CAutoLock cAutoLock(&m_csProps);
 
 	*ppWfxIn  = m_pWaveFormatExInput;
 	*ppWfxOut = m_pWaveFormatExOutput;
 
 	return S_OK;
+}
+
+STDMETHODIMP CMpcAudioRenderer::GetStatusCopy(WAVEFORMATEX** ppWfxIn, WAVEFORMATEX** ppWfxOut)
+{
+	CheckPointer(ppWfxIn, E_POINTER);
+	CheckPointer(ppWfxOut, E_POINTER);
+
+	*ppWfxIn  = nullptr;
+	*ppWfxOut = nullptr;
+
+	CAutoLock cAutoLock(&m_csProps);
+
+	auto CopyToCoTaskMem = [](const WAVEFORMATEX* pSrc, WAVEFORMATEX** ppDst) -> HRESULT {
+		if (!pSrc) {
+			return S_OK;
+		}
+		const size_t size = sizeof(WAVEFORMATEX) + pSrc->cbSize;
+		auto* pCopy = static_cast<WAVEFORMATEX*>(CoTaskMemAlloc(size));
+		if (!pCopy) {
+			return E_OUTOFMEMORY;
+		}
+		memcpy(pCopy, pSrc, size);
+		*ppDst = pCopy;
+		return S_OK;
+	};
+
+	HRESULT hr = CopyToCoTaskMem(m_pWaveFormatExInput, ppWfxIn);
+	if (SUCCEEDED(hr)) {
+		hr = CopyToCoTaskMem(m_pWaveFormatExOutput, ppWfxOut);
+	}
+
+	if (FAILED(hr)) {
+		CoTaskMemFree(*ppWfxIn);
+		CoTaskMemFree(*ppWfxOut);
+		*ppWfxIn  = nullptr;
+		*ppWfxOut = nullptr;
+	}
+
+	return hr;
 }
 
 STDMETHODIMP CMpcAudioRenderer::SetBitExactOutput(BOOL bValue)
@@ -1405,7 +1461,11 @@ STDMETHODIMP CMpcAudioRenderer::SetCrossFeed(BOOL bValue)
 	CAutoLock cAutoLock(&m_csProps);
 	m_bUseCrossFeed = bValue;
 
-	if (m_bUseCrossFeed && m_pAudioClient && !m_bs2b_active) {
+	if (m_bUseCrossFeed && m_pAudioClient && !m_bIsBitstream) {
+		if (m_bs2b_active) {
+			return S_OK;
+		}
+
 		if (m_output_params.channels == 2
 				&& m_output_params.samplerate >= BS2B_MINSRATE
 				&& m_output_params.samplerate <= BS2B_MAXSRATE) {
@@ -1707,20 +1767,23 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 		pInputBufferPointer	= pChangedBuffer.get();
 	}
 
-	if (m_bs2b_active) {
-		switch (m_output_params.sf) {
-		case SAMPLE_FMT_S16:
-			m_bs2b.cross_feed(reinterpret_cast<int16_t*>(pInputBufferPointer), out_samples);
-			break;
-		case SAMPLE_FMT_S24:
-			m_bs2b.cross_feed(reinterpret_cast<bs2b_int24_t*>(pInputBufferPointer), out_samples);
-			break;
-		case SAMPLE_FMT_S32:
-			m_bs2b.cross_feed(reinterpret_cast<int32_t*>(pInputBufferPointer), out_samples);
-			break;
-		case SAMPLE_FMT_FLT:
-			m_bs2b.cross_feed(reinterpret_cast<float*>(pInputBufferPointer), out_samples);
-			break;
+	{
+		CAutoLock cPropsLock(&m_csProps);
+		if (m_bs2b_active) {
+			switch (m_output_params.sf) {
+			case SAMPLE_FMT_S16:
+				m_bs2b.cross_feed(reinterpret_cast<int16_t*>(pInputBufferPointer), out_samples);
+				break;
+			case SAMPLE_FMT_S24:
+				m_bs2b.cross_feed(reinterpret_cast<bs2b_int24_t*>(pInputBufferPointer), out_samples);
+				break;
+			case SAMPLE_FMT_S32:
+				m_bs2b.cross_feed(reinterpret_cast<int32_t*>(pInputBufferPointer), out_samples);
+				break;
+			case SAMPLE_FMT_FLT:
+				m_bs2b.cross_feed(reinterpret_cast<float*>(pInputBufferPointer), out_samples);
+				break;
+			}
 		}
 	}
 
@@ -1867,6 +1930,8 @@ void CMpcAudioRenderer::FlushAudioFilter()
 
 HRESULT CMpcAudioRenderer::GetAudioDevice(const BOOL bForceUseDefaultDevice)
 {
+	CheckPointer(m_pMMDeviceEnumerator, E_FAIL);
+
 	DLog(L"CMpcAudioRenderer::GetAudioDevice() - Target device: '%s'/'%s'", m_DeviceId, m_DeviceName);
 
 	m_bUseDefaultDevice = FALSE;
@@ -1883,9 +1948,7 @@ HRESULT CMpcAudioRenderer::GetAudioDevice(const BOOL bForceUseDefaultDevice)
 
 					m_strCurrentDeviceId = device.deviceId;
 					m_strCurrentDeviceName = device.deviceName;
-					m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
-
-					return S_OK;
+					return m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
 				}
 			}
 
@@ -1896,9 +1959,7 @@ HRESULT CMpcAudioRenderer::GetAudioDevice(const BOOL bForceUseDefaultDevice)
 
 					m_strCurrentDeviceId = device.deviceId;
 					m_strCurrentDeviceName = device.deviceName;
-					m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
-
-					return S_OK;
+					return m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
 				}
 			}
 		}
@@ -1911,9 +1972,7 @@ HRESULT CMpcAudioRenderer::GetAudioDevice(const BOOL bForceUseDefaultDevice)
 
 		m_strCurrentDeviceId = device.deviceId;
 		m_strCurrentDeviceName = device.deviceName;
-		m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
-
-		return S_OK;
+		return m_pMMDeviceEnumerator->GetDevice(m_strCurrentDeviceId, &m_pMMDevice);
 	}
 
 	return E_FAIL;
@@ -1981,7 +2040,9 @@ HRESULT CMpcAudioRenderer::CreateAudioClient(const BOOL bForceUseDefaultDevice/*
 void CMpcAudioRenderer::CloseSpatial()
 {
 	if (m_spatial) {
-		m_pSyncClock->UnSlave();
+		if (m_pSyncClock) {
+			m_pSyncClock->UnSlave();
+		}
 		m_spatial.reset();
 		if (m_spatialStatus == S_OK) m_spatialStatus = S_FALSE;
 		SAFE_RELEASE(m_pAudioClock);
@@ -2027,7 +2088,10 @@ HRESULT CMpcAudioRenderer::CheckAudioClient(const WAVEFORMATEX* format)
 			SAFE_RELEASE(m_pAudioClock);
 			WasapiFlush();
 			FlushAudioFilter();
-			m_bs2b_active = false;
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				m_bs2b_active = false;
+			}
 			if (m_spatialMode == MPC_SPATIAL_AUTO && !m_spatialFailed && m_dRate == 1.0) {
 				HRESULT hr = m_pMMDevice ? S_OK : GetAudioDevice(FALSE);
 				auto output = std::make_unique<CSpatialAudioOutput>();
@@ -2042,7 +2106,7 @@ HRESULT CMpcAudioRenderer::CheckAudioClient(const WAVEFORMATEX* format)
 					w.SubFormat = MEDIASUBTYPE_IEEE_FLOAT;
 					CopyWaveFormat(format, &m_pWaveFormatExInput);
 					CopyWaveFormat(&w.Format, &m_pWaveFormatExOutput);
-					m_input_params = { format->wBitsPerSample == 16 ? SAMPLE_FMT_S16 : SAMPLE_FMT_FLT, AV_CH_LAYOUT_22POINT2, 24, 48000 };
+					m_input_params = { (m_pWaveFormatExInput && m_pWaveFormatExInput->wBitsPerSample == 16) ? SAMPLE_FMT_S16 : SAMPLE_FMT_FLT, AV_CH_LAYOUT_22POINT2, 24, 48000 };
 					m_output_params = { SAMPLE_FMT_FLT, AV_CH_LAYOUT_22POINT2, 24, 48000 };
 					m_bIsBitstream = FALSE;
 					m_BitstreamMode = BITSTREAM_NONE;
@@ -2227,25 +2291,28 @@ again:
 			}
 
 			if (!IsBitstream(pWaveFormatEx) && pFormat) {
-				delete pFormat;
+				SAFE_DELETE_ARRAY(pFormat);
 			}
 		} else if (m_DeviceModeCurrent == MODE_WASAPI_SHARED) { // SHARED
 			if (SysVersion::IsWin10orLater()) {
 				WAVEFORMATEX* pDeviceFormat = nullptr;
 				if (SUCCEEDED(m_pAudioClient->GetMixFormat(&pDeviceFormat)) && pDeviceFormat) {
-					if (m_pWaveFormatExOutput->wBitsPerSample != pDeviceFormat->wBitsPerSample) {
-						m_pWaveFormatExOutput->wBitsPerSample = pDeviceFormat->wBitsPerSample;
-						m_pWaveFormatExOutput->nBlockAlign = m_pWaveFormatExOutput->nChannels * m_pWaveFormatExOutput->wBitsPerSample / 8;
+					{
+						CAutoLock cPropsLock(&m_csProps);
+						if (m_pWaveFormatExOutput->wBitsPerSample != pDeviceFormat->wBitsPerSample) {
+							m_pWaveFormatExOutput->wBitsPerSample = pDeviceFormat->wBitsPerSample;
+							m_pWaveFormatExOutput->nBlockAlign = m_pWaveFormatExOutput->nChannels * m_pWaveFormatExOutput->wBitsPerSample / 8;
 
-						if (IsWaveFormatExtensible(m_pWaveFormatExOutput)) {
-							auto pwfex = (WAVEFORMATEXTENSIBLE*)m_pWaveFormatExOutput;
-							pwfex->Samples.wValidBitsPerSample = m_pWaveFormatExOutput->wBitsPerSample;
+							if (IsWaveFormatExtensible(m_pWaveFormatExOutput)) {
+								auto pwfex = (WAVEFORMATEXTENSIBLE*)m_pWaveFormatExOutput;
+								pwfex->Samples.wValidBitsPerSample = m_pWaveFormatExOutput->wBitsPerSample;
+							}
 						}
-					}
 
-					if (m_pWaveFormatExOutput->nSamplesPerSec != pDeviceFormat->nSamplesPerSec) {
-						m_pWaveFormatExOutput->nSamplesPerSec = pDeviceFormat->nSamplesPerSec;
-						m_pWaveFormatExOutput->nAvgBytesPerSec = m_pWaveFormatExOutput->nSamplesPerSec * m_pWaveFormatExOutput->nBlockAlign;
+						if (m_pWaveFormatExOutput->nSamplesPerSec != pDeviceFormat->nSamplesPerSec) {
+							m_pWaveFormatExOutput->nSamplesPerSec = pDeviceFormat->nSamplesPerSec;
+							m_pWaveFormatExOutput->nAvgBytesPerSec = m_pWaveFormatExOutput->nSamplesPerSec * m_pWaveFormatExOutput->nBlockAlign;
+						}
 					}
 
 					CoTaskMemFree(pDeviceFormat);
@@ -2281,19 +2348,28 @@ again:
 			DLog(L"CMpcAudioRenderer::CheckAudioClient() - WASAPI client accepted the format");
 		} else if (AUDCLNT_E_UNSUPPORTED_FORMAT == hr) {
 			DLog(L"CMpcAudioRenderer::CheckAudioClient() - WASAPI client refused the format");
-			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			}
 			return hr;
 		} else if (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED == hr && (m_DeviceModeCurrent == MODE_WASAPI_EXCLUSIVE && !IsBitstream(pWaveFormatEx))) {
 			DLog(L"CMpcAudioRenderer::CheckAudioClient() - WASAPI exclusive mode not allowed, trying shared");
 
 			ReleaseAudio();
 
-			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			}
 			m_DeviceModeCurrent = MODE_WASAPI_SHARED;
 			goto again;
 		} else {
 			DLog(L"CMpcAudioRenderer::CheckAudioClient() - WASAPI failed: (0x%08x)", hr);
-			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			}
 			return hr;
 		}
 	} else if (m_pRenderClient == nullptr) {
@@ -2315,7 +2391,10 @@ again:
 
 			ReleaseAudio(true);
 
-			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			}
 			bForceUseDefaultDevice = TRUE;
 			goto again;
 		} else if (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED == hr && (m_DeviceModeCurrent == MODE_WASAPI_EXCLUSIVE && !IsBitstream(pWaveFormatEx))) {
@@ -2323,7 +2402,10 @@ again:
 
 			ReleaseAudio();
 
-			SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			{
+				CAutoLock cPropsLock(&m_csProps);
+				SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+			}
 			m_DeviceModeCurrent = MODE_WASAPI_SHARED;
 			goto again;
 		}
@@ -2333,7 +2415,10 @@ again:
 		FlushAudioFilter();
 	}
 
-	m_bs2b_active = false;
+	{
+		CAutoLock cPropsLock(&m_csProps);
+		m_bs2b_active = false;
+	}
 
 	if (SUCCEEDED(hr)) {
 		auto FillFormats = [](const WAVEFORMATEX* pwfe, AudioFormats& format, bool bInput) {
@@ -2380,16 +2465,19 @@ again:
 		if (m_is22Point2) m_input_params.layout = AV_CH_LAYOUT_22POINT2;
 		FillFormats(m_pWaveFormatExOutput, m_output_params, false);
 
-		if (m_bUseCrossFeed) {
-			if (!m_bIsBitstream
-					&& m_output_params.channels == 2
-					&& m_output_params.samplerate >= BS2B_MINSRATE
-					&& m_output_params.samplerate <= BS2B_MAXSRATE) {
-				m_bs2b.clear();
-				m_bs2b.set_srate(m_output_params.samplerate);
-				m_bs2b.set_level_fcut(700); // 700 Hz
-				m_bs2b.set_level_feed(60);  // 6 dB
-				m_bs2b_active = true;
+		{
+			CAutoLock cPropsLock(&m_csProps);
+			if (m_bUseCrossFeed) {
+				if (!m_bIsBitstream
+						&& m_output_params.channels == 2
+						&& m_output_params.samplerate >= BS2B_MINSRATE
+						&& m_output_params.samplerate <= BS2B_MAXSRATE) {
+					m_bs2b.clear();
+					m_bs2b.set_srate(m_output_params.samplerate);
+					m_bs2b.set_level_fcut(700); // 700 Hz
+					m_bs2b.set_level_feed(60);  // 6 dB
+					m_bs2b_active = true;
+				}
 			}
 		}
 	}
@@ -2681,15 +2769,27 @@ bool CMpcAudioRenderer::IsFormatChanged(const WAVEFORMATEX *pWaveFormatEx, const
 bool CMpcAudioRenderer::CopyWaveFormat(const WAVEFORMATEX *pSrcWaveFormatEx, WAVEFORMATEX **ppDestWaveFormatEx)
 {
 	CheckPointer(pSrcWaveFormatEx, false);
+	CheckPointer(ppDestWaveFormatEx, false);
 
-	SAFE_DELETE_ARRAY(*ppDestWaveFormatEx);
+	if (pSrcWaveFormatEx == *ppDestWaveFormatEx) {
+		return true;
+	}
 
-	size_t size = sizeof(WAVEFORMATEX) + pSrcWaveFormatEx->cbSize;
-	*ppDestWaveFormatEx = (WAVEFORMATEX *)DNew BYTE[size];
-	if (!(*ppDestWaveFormatEx)) {
+	const size_t size = sizeof(WAVEFORMATEX) + pSrcWaveFormatEx->cbSize;
+	auto pNewWaveFormatEx = (WAVEFORMATEX *)DNew BYTE[size];
+	if (!pNewWaveFormatEx) {
 		return false;
 	}
-	memcpy(*ppDestWaveFormatEx, pSrcWaveFormatEx, size);
+	memcpy(pNewWaveFormatEx, pSrcWaveFormatEx, size);
+
+	if (ppDestWaveFormatEx == &m_pWaveFormatExInput || ppDestWaveFormatEx == &m_pWaveFormatExOutput) {
+		CAutoLock cPropsLock(&m_csProps);
+		SAFE_DELETE_ARRAY(*ppDestWaveFormatEx);
+		*ppDestWaveFormatEx = pNewWaveFormatEx;
+	} else {
+		SAFE_DELETE_ARRAY(*ppDestWaveFormatEx);
+		*ppDestWaveFormatEx = pNewWaveFormatEx;
+	}
 
 	return true;
 }
@@ -3039,7 +3139,10 @@ HRESULT CMpcAudioRenderer::ReinitializeAudioDevice(BOOL bFullInitialization/* = 
 
 		m_bReal32bitSupport.reset();
 	}
-	SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+	{
+		CAutoLock cPropsLock(&m_csProps);
+		SAFE_DELETE_ARRAY(m_pWaveFormatExOutput);
+	}
 
 	HRESULT hr = S_OK;
 
@@ -3384,43 +3487,55 @@ size_t CMpcAudioRenderer::WasapiQueueSize()
 
 void CMpcAudioRenderer::WaitFinish()
 {
-	if (!m_bIsBitstream && m_input_params.samplerate != m_output_params.samplerate) {
-		int out_samples = m_Resampler.CalcOutSamples(0);
-		if (out_samples > 0 && m_pWaveFormatExOutput) {
-			REFERENCE_TIME rtStart = m_rtNextRenderedSampleTime;
-			for (;;) {
-				BYTE* buff = DNew BYTE[out_samples * m_output_params.channels * get_bytes_per_sample(m_output_params.sf)];
+	if (!m_bIsBitstream && m_input_params.samplerate != m_output_params.samplerate && m_pWaveFormatExOutput) {
+		REFERENCE_TIME rtStart = m_rtNextRenderedSampleTime;
+		int out_samples = 0;
+		{
+			CAutoLock cResamplerLock(&m_csResampler);
+			out_samples = m_Resampler.CalcOutSamples(0);
+		}
+		while (out_samples > 0) {
+			const size_t bytesPerFrame = size_t(m_output_params.channels) * get_bytes_per_sample(m_output_params.sf);
+			if (bytesPerFrame == 0) {
+				break;
+			}
+			BYTE* buff = DNew BYTE[size_t(out_samples) * bytesPerFrame];
+			{
+				CAutoLock cResamplerLock(&m_csResampler);
 				out_samples = m_Resampler.Receive(buff, out_samples);
-				if (out_samples) {
-					std::unique_ptr<CPacket> p(DNew CPacket());
-					p->rtStart = rtStart;
-					p->rtStop  = rtStart + SamplesToTime(out_samples, m_pWaveFormatExOutput);
-					p->SetData(buff, out_samples * m_output_params.channels * get_bytes_per_sample(m_output_params.sf));
+			}
+			if (out_samples > 0) {
+				std::unique_ptr<CPacket> p(DNew CPacket());
+				p->rtStart = rtStart;
+				p->rtStop  = rtStart + SamplesToTime(out_samples, m_pWaveFormatExOutput);
+				p->SetData(buff, size_t(out_samples) * bytesPerFrame);
 
-					rtStart = p->rtStop;
+				rtStart = p->rtStop;
 
-					if (m_dRate != 1.0) {
-						HRESULT hr = SetupAudioFilter();
+				if (m_dRate != 1.0) {
+					HRESULT hr = SetupAudioFilter();
 
+					if (SUCCEEDED(hr)) {
+						hr = m_AudioFilter.Push(p);
 						if (SUCCEEDED(hr)) {
-							hr = m_AudioFilter.Push(p);
-							if (SUCCEEDED(hr)) {
-								while (SUCCEEDED(m_AudioFilter.Pull(p))) {
-									PushToQueue(p);
-								}
+							while (SUCCEEDED(m_AudioFilter.Pull(p))) {
+								PushToQueue(p);
 							}
 						}
-					} else {
-						PushToQueue(p);
 					}
+				} else {
+					PushToQueue(p);
 				}
+			}
 
-				delete [] buff;
+			delete [] buff;
 
-				if (!out_samples) {
-					break;
-				}
+			if (out_samples <= 0) {
+				break;
+			}
 
+			{
+				CAutoLock cResamplerLock(&m_csResampler);
 				out_samples = m_Resampler.CalcOutSamples(0);
 			}
 		}

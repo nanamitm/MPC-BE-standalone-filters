@@ -364,8 +364,14 @@ void CMpcAudioRendererStatusWnd::UpdateStatus()
 			m_OutputFormatText.SetWindowTextW(L"Bitstream");
 		}
 		else {
-			WAVEFORMATEX *pWfxIn, *pWfxOut;
-			m_pMAR->GetStatus(&pWfxIn, &pWfxOut);
+			WAVEFORMATEX *pWfxIn = nullptr, *pWfxOut = nullptr;
+			bool bOwnedCopy = false;
+			CComQIPtr<IMpcAudioRendererStatus> pStatus(m_pMAR);
+			if (pStatus && SUCCEEDED(pStatus->GetStatusCopy(&pWfxIn, &pWfxOut))) {
+				bOwnedCopy = true;
+			} else {
+				m_pMAR->GetStatus(&pWfxIn, &pWfxOut);
+			}
 			if (pWfxIn && pWfxOut) {
 				auto SetText = [](WAVEFORMATEX* pwfex, CStatic& formatText, CStatic& channelText, CStatic& rateText) {
 					bool bIsFloat = false;
@@ -412,6 +418,10 @@ void CMpcAudioRendererStatusWnd::UpdateStatus()
 
 				SetText(pWfxIn, m_InputFormatText, m_InputChannelText, m_InputRateText);
 				SetText(pWfxOut, m_OutputFormatText, m_OutputChannelText, m_OutputRateText);
+			}
+			if (bOwnedCopy) {
+				CoTaskMemFree(pWfxIn);
+				CoTaskMemFree(pWfxOut);
 			}
 		}
 	}

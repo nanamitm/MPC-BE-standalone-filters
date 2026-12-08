@@ -77,3 +77,10 @@ public IUnknown {
 	STDMETHOD_(BOOL, GetPauseKeepActive()) PURE;
 	STDMETHOD_(float, GetLowLatencyMS()) PURE;
 };
+
+// Separate IID: preserve the existing IMpcAudioRendererFilter vtable.
+interface __declspec(uuid("8BD041EA-4167-4FA9-A052-B07C197F17DD"))
+IMpcAudioRendererStatus :
+public IUnknown {
+	STDMETHOD(GetStatusCopy(WAVEFORMATEX** ppWfxIn, WAVEFORMATEX** ppWfxOut)) PURE;
+};

@@ -55,6 +55,7 @@ class __declspec(uuid("54C37E17-BE59-4ADB-B338-D2F04BD2A0A5"))
 	, public ISpecifyPropertyPages2
 	, public IMpcAudioRendererFilter
 	, public IMpcAudioRendererSpatial
+	, public IMpcAudioRendererStatus
 {
 	CCritSec          m_csResampler;
 	CCritSec          m_csRender;
@@ -203,6 +204,9 @@ public:
 	STDMETHODIMP_(INT) GetSpatialMode() override;
 	STDMETHODIMP GetSpatialStatus() override;
 
+	// === IMpcAudioRendererStatus
+	STDMETHODIMP                  GetStatusCopy(WAVEFORMATEX** ppWfxIn, WAVEFORMATEX** ppWfxOut) override;
+
 	// CMpcAudioRenderer
 private:
 	std::unique_ptr<CSpatialAudioOutput> m_spatial;
@@ -295,6 +299,7 @@ private:
 	float              m_fLowLatencyMS;
 
 	CComPtr<IMMDeviceEnumerator> m_pMMDeviceEnumerator;
+	bool                         m_bNotificationRegistered = false;
 
 	typedef HANDLE (__stdcall *PTR_AvSetMmThreadCharacteristicsW)(LPCWSTR TaskName, LPDWORD TaskIndex);
 	typedef BOOL   (__stdcall *PTR_AvRevertMmThreadCharacteristics)(HANDLE AvrtHandle);
