@@ -75,9 +75,34 @@ class __declspec(uuid("E0455945-14D5-4CF2-9087-ACB62983F871"))
 	bool            m_bSampleFmt[sfcount] = {};
 #endif
 	bool            m_bAVSync = true;
-	bool            m_bDRC    = false;
+	std::atomic<bool> m_bDRC{false};
 
 	bool            m_bSPDIF[etcount] = {};
+
+	struct DecoderInfoSnapshot {
+		bool         active = false;
+		int          codecId = 0;
+		CStringA     codecName;
+		WORD         codedBitdepth = 0;
+		DWORD        samplerate = 0;
+		WORD         channels = 0;
+		DWORD        layout = 0;
+
+		CString      inputName;
+		WORD         inputBitdepth = 0;
+		bool         inputIsFloat = false;
+		bool         enableBitdepth = false;
+
+		SampleFormat internalSampleFormat = SAMPLE_FMT_NONE;
+		bool         hasOutput = false;
+		GUID         outSubtype = GUID_NULL;
+		WORD         outFormatTag = 0;
+		DWORD        outSampleRate = 0;
+		GUID         outSubFormat = GUID_NULL;
+		SampleFormat outSampleFormat = SAMPLE_FMT_NONE;
+	};
+	DecoderInfoSnapshot m_decoderInfo;
+	void UpdateDecoderInfoSnapshot();
 
 	CPaddedBuffer   m_buff;
 	CPaddedBuffer   m_buffRA;
