@@ -70,13 +70,24 @@ CProfile::CProfile()
 	OpenRegistryKey();
 }
 
+CProfile::~CProfile()
+{
+	if (m_hAppRegKey) {
+		RegCloseKey(m_hAppRegKey);
+		m_hAppRegKey = nullptr;
+	}
+}
+
 LONG CProfile::OpenRegistryKey()
 {
 	LONG lResult = ERROR_SUCCESS;
 
 	if (!m_hAppRegKey) {
 		DWORD dwDisposition = 0;
-		lResult = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\nanamitm", 0, nullptr, 0, KEY_READ, nullptr, &m_hAppRegKey, &dwDisposition);
+		lResult = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\nanamitm", 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &m_hAppRegKey, &dwDisposition);
+		if (lResult != ERROR_SUCCESS) {
+			lResult = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\nanamitm", 0, nullptr, 0, KEY_READ, nullptr, &m_hAppRegKey, &dwDisposition);
+		}
 		DLogIf(lResult != ERROR_SUCCESS, L"OpenRegistryKey(): ERROR! The opening of the registry key failed.");
 	}
 
@@ -174,6 +185,8 @@ void CProfile::InitIni()
 
 bool CProfile::StoreSettingsTo(const SettingsLocation newLocation)
 {
+	std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+
 	if (newLocation == SETS_REGISTRY) {
 		if (m_hAppRegKey) {
 			DLog(L"StoreSettingsTo: The settings are already stored in the registry.");
@@ -208,33 +221,32 @@ bool CProfile::StoreSettingsTo(const SettingsLocation newLocation)
 		}
 	}
 
-	if (m_hAppRegKey) {
-		LONG lResult = SHDeleteKeyW(m_hAppRegKey, L"");
+	const bool bProgramDir = (newLocation == SETS_PROGRAMDIR);
+	const CStringW newIniPath = bProgramDir ? GetIniProgramDir() : GetIniUserProfile();
+	CFile file;
+	if (!file.Open(newIniPath, CFile::modeWrite | CFile::modeCreate | CFile::modeNoTruncate)) {
+		return false;
+	}
+	// ok. the file can be opened and written.
+	file.Close();
+
+	if (!m_hAppRegKey) {
+		InitIni();
+		if (::PathFileExistsW(m_IniPath) && m_IniPath.CompareNoCase(newIniPath) != 0 && _wremove(m_IniPath) != 0) {
+			DLog(L"StoreSettingsToIni(): WARNING! The old INI file can not be deleted. Perhaps this is protection against changes in settings. Transfer of settings is canceled.");
+			return false;
+		}
+	} else {
+		SHDeleteKeyW(m_hAppRegKey, L"");
 		RegCloseKey(m_hAppRegKey);
 		m_hAppRegKey = nullptr;
 	}
 
-	InitIni();
-	if (::PathFileExistsW(m_IniPath) && _wremove(m_IniPath) != 0) {
-		DLog(L"StoreSettingsToIni(): WARNING! The old INI file can not be deleted. Perhaps this is protection against changes in settings. Transfer of settings is canceled.");
-		return false;
-	}
+	m_IniPath = newIniPath;
+	m_bIniProgDir = bProgramDir;
+	Flush(true);
 
-	const bool bProgramDir = (newLocation == SETS_PROGRAMDIR);
-	const CStringW newIniPath = bProgramDir ? GetIniProgramDir() : GetIniUserProfile();
-	CFile file;
-	if (file.Open(newIniPath, CFile::modeWrite | CFile::modeCreate | CFile::modeNoTruncate)) {
-		// ok. the file can be opened and written.
-		file.Close();
-
-		m_IniPath = newIniPath;
-		m_bIniProgDir = bProgramDir;
-		Flush(true);
-
-		return true;
-	}
-
-	return false;
+	return true;
 }
 
 bool CProfile::ReadBool(const wchar_t* section, const wchar_t* entry, bool& value)
@@ -505,8 +517,13 @@ bool CProfile::ReadBinaryOld(const wchar_t* section, const wchar_t* entry, BYTE*
 		if (ERROR_SUCCESS == regkey.Open(m_hAppRegKey, section, KEY_READ)) {
 			if (ERROR_SUCCESS == regkey.QueryBinaryValue(entry, NULL, (ULONG*)&nbytes)) {
 				*ppdata = new(std::nothrow) BYTE[nbytes];
-				if (*ppdata && ERROR_SUCCESS == regkey.QueryBinaryValue(entry, *ppdata, (ULONG*)&nbytes)) {
-					ret = true;
+				if (*ppdata) {
+					if (ERROR_SUCCESS == regkey.QueryBinaryValue(entry, *ppdata, (ULONG*)&nbytes)) {
+						ret = true;
+					} else {
+						delete[] *ppdata;
+						*ppdata = nullptr;
+					}
 				}
 			}
 			regkey.Close();
@@ -564,8 +581,13 @@ bool CProfile::ReadBinary(const wchar_t* section, const wchar_t* entry, BYTE** p
 		if (ERROR_SUCCESS == regkey.Open(m_hAppRegKey, section, KEY_READ)) {
 			if (ERROR_SUCCESS == regkey.QueryBinaryValue(entry, NULL, (ULONG*)&nbytes)) {
 				*ppdata = new(std::nothrow) BYTE[nbytes];
-				if (*ppdata && ERROR_SUCCESS == regkey.QueryBinaryValue(entry, *ppdata, (ULONG*)&nbytes)) {
-					ret = true;
+				if (*ppdata) {
+					if (ERROR_SUCCESS == regkey.QueryBinaryValue(entry, *ppdata, (ULONG*)&nbytes)) {
+						ret = true;
+					} else {
+						delete[] *ppdata;
+						*ppdata = nullptr;
+					}
 				}
 			}
 			regkey.Close();
@@ -1062,9 +1084,11 @@ void CProfile::Flush(bool bForce)
 			}
 		}
 	}
-	catch (CFileException& e) {
+	catch (CFileException* e) {
 		// Fail silently if disk is full
-		UNREFERENCED_PARAMETER(e);
+		if (e) {
+			e->Delete();
+		}
 		ASSERT(FALSE);
 	}
 

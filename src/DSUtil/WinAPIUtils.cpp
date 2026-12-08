@@ -70,6 +70,9 @@ bool ReadDisplay(CStringW szDevice, CStringW* MonitorName, UINT16* MonitorHorRes
 			while (EnumDisplayDevicesW(szDevice, dwMonNum++, &DisplayDevice, 0)) {
 				if (DisplayDevice.StateFlags & DISPLAY_DEVICE_ACTIVE) {
 					size_t len = wcslen(DisplayDevice.DeviceID);
+					if (len < 43) {
+						continue;
+					}
 					wchar_t* szDeviceIDshort = DisplayDevice.DeviceID + len - 43;// fixed at 43 characters
 
 					HKEY hKey0;
@@ -80,48 +83,46 @@ bool ReadDisplay(CStringW szDevice, CStringW* MonitorName, UINT16* MonitorHorRes
 						for (;;) {// iterate over the child keys
 							DWORD cbName = std::size(DisplayDevice.DeviceKey);
 							ls = RegEnumKeyExW(hKey0, i, DisplayDevice.DeviceKey, &cbName, nullptr, nullptr, nullptr, nullptr);
-							if (ls == ERROR_NO_MORE_ITEMS) {
+							if (ls != ERROR_SUCCESS) {
 								break;
 							}
 
-							if (ls == ERROR_SUCCESS) {
-								static wchar_t DeviceName[MAX_PATH] = { 0 };
-								memcpy(DeviceName, gk_szRegCcsEnumDisplay, sizeof(gk_szRegCcsEnumDisplay) - 2);// chop off null character
-								memcpy(DeviceName + std::size(gk_szRegCcsEnumDisplay) - 1, DisplayDevice.DeviceKey, (cbName << 1) + 2);
-								wchar_t* pEnd0 = DeviceName + std::size(gk_szRegCcsEnumDisplay) - 1 + cbName;
+							{
+								CStringW childPath(gk_szRegCcsEnumDisplay);
+								childPath.Append(DisplayDevice.DeviceKey, cbName);
 								HKEY hKey1;
-								ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, DeviceName, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey1);
+								ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, childPath, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey1);
 
 								if (ls == ERROR_SUCCESS) {
 									DWORD j = 0;
 									for (;;) {// iterate over the grandchild keys
 										cbName = std::size(DisplayDevice.DeviceKey);
 										ls = RegEnumKeyExW(hKey1, j, DisplayDevice.DeviceKey, &cbName, nullptr, nullptr, nullptr, nullptr);
-										if (ls == ERROR_NO_MORE_ITEMS) {
+										if (ls != ERROR_SUCCESS) {
 											break;
 										}
 
-										if (ls == ERROR_SUCCESS) {
-											*pEnd0 = L'\\';
-											memcpy(pEnd0 + 1, DisplayDevice.DeviceKey, (cbName << 1) + 2);
-											wchar_t* pEnd1 = pEnd0 + 1 + cbName;
+										{
+											CStringW instancePath = childPath + L'\\';
+											instancePath.Append(DisplayDevice.DeviceKey, cbName);
 
 											HKEY hKey2;
-											ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, DeviceName, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey2);
+											ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, instancePath, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey2);
 											if (ls == ERROR_SUCCESS) {
 
 												static wchar_t const szTDriverKeyN[] = L"Driver";
-												cbName = sizeof(DisplayDevice.DeviceKey);// re-use it here
-												ls = RegQueryValueExW(hKey2, szTDriverKeyN, nullptr, nullptr, (LPBYTE)DisplayDevice.DeviceKey, &cbName);
-												if (ls == ERROR_SUCCESS) {
+												DWORD dwType = 0;
+												cbName = sizeof(DisplayDevice.DeviceKey) - sizeof(wchar_t);// reserve room for NUL
+												ls = RegQueryValueExW(hKey2, szTDriverKeyN, nullptr, &dwType, (LPBYTE)DisplayDevice.DeviceKey, &cbName);
+												if (ls == ERROR_SUCCESS && (dwType == REG_SZ || dwType == REG_EXPAND_SZ)) {
+													DisplayDevice.DeviceKey[cbName / sizeof(wchar_t)] = L'\0';
 													if (!wcscmp(szDeviceIDshort, DisplayDevice.DeviceKey)) {
-														static wchar_t const szTDevParKeyN[] = L"\\Device Parameters";
-														memcpy(pEnd1, szTDevParKeyN, sizeof(szTDevParKeyN));
+														CStringW devParPath = instancePath + L"\\Device Parameters";
 														static wchar_t const szkEDIDKeyN[] = L"EDID";
 														cbName = sizeof(DisplayDevice.DeviceKey);// 256, perfectly suited to receive a copy of the 128 or 256 bytes of EDID data
 
 														HKEY hKey3;
-														ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, DeviceName, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey3);
+														ls = RegOpenKeyExW(HKEY_LOCAL_MACHINE, devParPath, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hKey3);
 														if (ls == ERROR_SUCCESS) {
 
 															ls = RegQueryValueExW(hKey3, szkEDIDKeyN, nullptr, nullptr, (LPBYTE)DisplayDevice.DeviceKey, &cbName);

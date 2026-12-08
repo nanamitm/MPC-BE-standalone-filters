@@ -41,12 +41,18 @@ public:
 	CSimpleBlock(const CSimpleBlock& simpleBlock)
 	{
 		SetSize(simpleBlock.m_size);
-		memcpy(this->m_data.get(), simpleBlock.m_data.get(), simpleBlock.m_size);
+		if (this->m_size > 0 && this->m_data && simpleBlock.m_data) {
+			memcpy(this->m_data.get(), simpleBlock.m_data.get(), simpleBlock.Bytes());
+		}
 	}
 	CSimpleBlock& operator=(const CSimpleBlock& simpleBlock)
 	{
-		SetSize(simpleBlock.m_size);
-		memcpy(this->m_data.get(), simpleBlock.m_data.get(), simpleBlock.m_size);
+		if (this != &simpleBlock) {
+			SetSize(simpleBlock.m_size);
+			if (this->m_size > 0 && this->m_data && simpleBlock.m_data) {
+				memcpy(this->m_data.get(), simpleBlock.m_data.get(), simpleBlock.Bytes());
+			}
+		}
 		return *this;
 	}
 
@@ -69,7 +75,7 @@ public:
 #else
 			m_data.reset(size ? static_cast<T*>(_aligned_malloc(sizeof(T) * size, SIMPLE_BLOCK_ALIGNMENT)) : nullptr);
 #endif
-			m_size = size;
+			m_size = m_data ? size : 0;
 		}
 	}
 
@@ -107,7 +113,9 @@ public:
 			size_t newsize = CalcRoundedSize(size);
 			this->SetSize(newsize);
 
-			memcpy(this->m_data.get(), old_data.get(), old_bytes);
+			if (old_bytes > 0 && this->m_data && old_data) {
+				memcpy(this->m_data.get(), old_data.get(), old_bytes);
+			}
 		}
 	}
 };

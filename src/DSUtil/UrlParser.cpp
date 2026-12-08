@@ -87,6 +87,9 @@ void CUrlParser::Clear()
 
 CStringW CUrlParser::CombineUrl(CStringW strBase, const CStringW& strRelative)
 {
+	if (strBase.IsEmpty()) {
+		return strRelative;
+	}
 	if (strBase.GetAt(strBase.GetLength() - 1) != L'/') {
 		strBase += L'/';
 	}
@@ -96,6 +99,17 @@ CStringW CUrlParser::CombineUrl(CStringW strBase, const CStringW& strRelative)
 						  strRelative.GetString(),
 						  combined.GetBuffer(dwLength),
 						  &dwLength, 0);
-	combined.ReleaseBuffer(-1);
+	if (hr == E_POINTER && dwLength > 0) {
+		combined.ReleaseBuffer(0);
+		hr = UrlCombineW(strBase.GetString(),
+						 strRelative.GetString(),
+						 combined.GetBuffer(dwLength),
+						 &dwLength, 0);
+	}
+	if (FAILED(hr)) {
+		combined.ReleaseBuffer(0);
+		return L"";
+	}
+	combined.ReleaseBuffer(dwLength);
 	return combined;
 }

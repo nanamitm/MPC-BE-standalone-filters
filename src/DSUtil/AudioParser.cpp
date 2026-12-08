@@ -533,8 +533,8 @@ void ParseEAC3HeaderForAtmosDetect(const BYTE* buf, const int buffsize,
 				case 1: gb.BitRead(5);  break;
 				case 2: gb.BitRead(12); break;
 				case 3: {
-					int mix_data_size = (gb.BitRead(5) + 2) << 3;
-					gb.BitRead(mix_data_size);
+					int mix_data_size = (int)((gb.BitRead(5) + 2) << 3);
+					gb.SkipBits(mix_data_size);
 					break;
 				}
 			}
@@ -849,6 +849,10 @@ int ParseDTSHDHeader(const BYTE* buf, const int buffsize /* = 0*/, audioframe_t*
 
 	static const DWORD exss_sample_rates[16] = { 8000, 16000, 32000, 64000, 128000, 22050, 44100, 88200, 176400, 352800, 12000, 24000, 48000, 96000, 192000, 384000 };
 
+	if (buffsize > 0 && buffsize < 10) {
+		return 0;
+	}
+
 	int hd_frame_size = 0;
 
 	const BYTE isBlownUpHeader = (buf[5] >> 5) & 1;
@@ -1012,10 +1016,10 @@ int ParseDTSHDHeader(const BYTE* buf, const int buffsize /* = 0*/, audioframe_t*
 
 			if (gb.BitRead(1)) {
 				for (UINT i = 0; i < nmixoutconfigs; i++) {
-					gb.BitRead(6 * nmixoutchs[i]);
+					gb.SkipBits(6 * nmixoutchs[i]);
 				}
 			} else {
-				gb.BitRead(6 * nmixoutconfigs);
+				gb.SkipBits(6 * nmixoutconfigs);
 			}
 
 			UINT nchannels_dmix = audioframe->channels;
@@ -1030,9 +1034,9 @@ int ParseDTSHDHeader(const BYTE* buf, const int buffsize /* = 0*/, audioframe_t*
 					if (!nmixoutchs[i]) {
 						return 0;
 					}
-					const UINT mix_map_mask = gb.BitRead(nmixoutchs[i]);
+					const UINT mix_map_mask = (UINT)gb.BitRead(nmixoutchs[i]);
 					int nmixcoefs = CountBits(mix_map_mask);
-					gb.BitRead(6 * nmixcoefs);
+					gb.SkipBits(6 * nmixcoefs);
 				}
 			}
 		}
@@ -1804,8 +1808,8 @@ namespace AC4 {
 					}
 				}
 				else {
-					int resBytes = bits.BitRead(4);
-					bits.BitRead(resBytes * 8);
+					int resBytes = (int)bits.BitRead(4);
+					bits.SkipBits(resBytes * 8);
 				}
 			}
 		}
@@ -2410,7 +2414,7 @@ namespace AC4 {
 		if (bitstream_version == 1 && v1.presentation_config_v1 == 7) {
 			// TODO: refer to chapte 6.2.1.5 - TS 103 190-2
 		}
-		bits.BitRead(nSkipBytes * 8);
+		bits.SkipBits(static_cast<int>(std::min<unsigned int>(nSkipBytes, static_cast<unsigned int>(bits.RemainingSize())) * 8));
 		return SUCCESS;
 	}
 
@@ -2803,6 +2807,9 @@ uint32_t ParseAC4Header(const BYTE* buf, int len, audioframe_t* audioframe)
 		unsigned int* firstPresentationSubstreamGroupIndexes = NULL;
 		unsigned int firstPresentationNSubstreamGroups = 0;
 
+		if (nPresentations > 512) {
+			return 0;
+		}
 		std::vector<AC4::Ac4Dsi::PresentationV1> PresentationV1(nPresentations);
 		for (unsigned int pres_idx = 0; pres_idx < nPresentations; pres_idx++) {
 			AC4::Ac4Dsi::PresentationV1& presentation = PresentationV1[pres_idx];
@@ -2846,6 +2853,9 @@ uint32_t ParseAC4Header(const BYTE* buf, int len, audioframe_t* audioframe)
 		unsigned int bObjorAjoc = 0;
 		unsigned int channelCount = 0;
 		unsigned int speakerGroupIndexMask = 0;
+		if (maxGroupIndex >= 512) {
+			return 0;
+		}
 		std::vector<AC4::Ac4Dsi::SubStreamGroupV1> substream_groups(maxGroupIndex + 1);
 		for (unsigned int sg = 0; (sg < (maxGroupIndex + 1)) && (nPresentations > 0); sg++) {
 			AC4::Ac4Dsi::SubStreamGroupV1& substream_group = substream_groups[sg];

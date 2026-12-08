@@ -109,6 +109,9 @@ bool ParseDiracHeader(const BYTE* data, const int size, vc_params_t& params)
 	gb.UintGolombRead(); /* profile */
 	gb.UintGolombRead(); /* level */
 	unsigned int video_format = gb.UintGolombRead();
+	if (video_format >= std::size(dirac_source_parameters_defaults)) {
+		return false;
+	}
 
 	dirac_source_params source = dirac_source_parameters_defaults[video_format];
 
@@ -480,6 +483,10 @@ namespace HEVCParser {
 			int numNalus = src[1] << 8 | src[2];
 			src += 3;
 			for (int i = 0; i < numNalus; i++) {
+				if (src + 2 > src_end) {
+					ASSERT(0);
+					break;
+				}
 				int len = (src[0] << 8 | src[1]) + 2;
 				if (src + len > src_end) {
 					ASSERT(0);
@@ -550,9 +557,7 @@ namespace HEVCParser {
 		int32_t delta_poc[32];
 		uint8_t used[32];
 	};
-	ShortTermRPS st_rps[MAX_SHORT_TERM_RPS_COUNT];
-
-	static bool ParseShortTermRps(CGolombBuffer& gb, ShortTermRPS *rps)
+	static bool ParseShortTermRps(CGolombBuffer& gb, ShortTermRPS *st_rps, ShortTermRPS *rps)
 	{
 		uint8_t rps_predict = 0;
 		int k0 = 0;
@@ -580,12 +585,16 @@ namespace HEVCParser {
 			}
 			delta_rps = (1 - (delta_rps_sign << 1)) * abs_delta_rps;
 			for (i = 0; i <= rps_ridx->num_delta_pocs; i++) {
-				int used = rps->used[k] = gb.BitRead(1);
+				int used = gb.BitRead(1);
 
 				if (!used)
 					use_delta_flag = gb.BitRead(1);
 
 				if (used || use_delta_flag) {
+					if (k >= 32) {
+						return false;
+					}
+					rps->used[k] = static_cast<uint8_t>(used);
 					int delta_poc;
 					if (i < rps_ridx->num_delta_pocs)
 						delta_poc = delta_rps + rps_ridx->delta_poc[i];
@@ -823,9 +832,9 @@ namespace HEVCParser {
 			return false;
 		}
 
-		memset(st_rps, 0, sizeof(st_rps));
+		ShortTermRPS st_rps[MAX_SHORT_TERM_RPS_COUNT] = {};
 		for (uint32_t i = 0; i < nb_st_rps; i++) {
-			if (!ParseShortTermRps(gb, &st_rps[i])) {
+			if (!ParseShortTermRps(gb, st_rps, &st_rps[i])) {
 				return false;
 			}
 		}
@@ -1046,6 +1055,9 @@ namespace HEVCParser {
 			int sps_len = gb.BitRead(16);	// sequenceParameterSetLength
 
 			//
+			if (sps_len > gb.RemainingSize()) {
+				return false;
+			}
 			if (flv_hm >= 90 && sps_len > 2) {
 				const BYTE* sps_data = gb.GetBufferPos();
 				if ((*sps_data >> 1 & 0x3f) == (BYTE)NALU_TYPE_HEVC_SPS) {
@@ -1158,7 +1170,7 @@ namespace HEVCParser {
 				}
 			}
 
-			if (sps_len) {
+			if (sps_len > 2 && sps_len <= gb.RemainingSize()) {
 				uint8_t marker_bit = gb.BitRead(1);            // market_bit
 				if (marker_bit) {
 					return false;
@@ -1207,10 +1219,14 @@ namespace HEVCParser {
 			}
 		}
 
+		if (!record_data || record_size < 23) {
+			return false;
+		}
+
 		if (!vps.empty() && !sps.empty() && !pps.empty()) {
-			size_t new_record_size = record_size + 3 * 5 + vps.size() + sps.size() + pps.size();
-			new_record.resize(new_record_size);
-			memcpy(new_record.data(), record_data, record_size);
+			size_t new_record_size = 23 + 3 * 5 + vps.size() + sps.size() + pps.size();
+			new_record.assign(new_record_size, 0);
+			memcpy(new_record.data(), record_data, 23);
 			new_record[22] = 3; // num_of_arrays
 			size_t write_pos = 23;
 
@@ -1225,6 +1241,7 @@ namespace HEVCParser {
 				new_record[write_pos] = array_completeness << 7 | nalu_type & 0x3f;
 				write_pos++;
 
+				new_record[write_pos]     = 0;
 				new_record[write_pos + 1] = 1; // num_nalus
 				write_pos += 2;
 
@@ -1266,7 +1283,7 @@ namespace AV1Parser {
 		auto uvlc = [](CGolombBuffer& gb) {
 			auto leading_zeros = 0u;
 
-			while (!gb.BitRead(1)) {
+			while (!gb.IsEOF() && !gb.BitRead(1)) {
 				++leading_zeros;
 			}
 

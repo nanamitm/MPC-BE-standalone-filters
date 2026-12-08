@@ -53,6 +53,7 @@ private:
 
 public:
 	CProfile();
+	~CProfile();
 
 private:
 	LONG OpenRegistryKey();
