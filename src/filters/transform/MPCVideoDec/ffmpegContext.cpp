@@ -91,7 +91,9 @@ int FFH264CheckCompatibility(int nWidth, int nHeight, struct AVCodecContext* pAV
 		int video_is_level51 = 0;
 		int no_level51_support = 1;
 		int too_much_ref_frames = 0;
-		const int max_ref_frames_dpb41 = std::min(11, 8388608 / (nWidth * nHeight));
+		const int max_ref_frames_dpb41 = (nWidth > 0 && nHeight > 0)
+			? (int)std::min<int64_t>(11, 8388608LL / ((int64_t)nWidth * nHeight))
+			: 0;
 
 		if (sps->bit_depth_luma > 8 || sps->chroma_format_idc > 1) {
 			return DXVA_HIGH_BIT;

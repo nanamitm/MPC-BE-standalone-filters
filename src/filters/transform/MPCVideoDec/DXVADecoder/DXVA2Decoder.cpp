@@ -105,6 +105,7 @@ HRESULT CDXVA2Decoder::DeliverFrame()
 			VIDEOINFOHEADER2 *vih2 = (VIDEOINFOHEADER2 *)sendmt->pbFormat;
 			pBMI                   = &vih2->bmiHeader;
 		} else {
+			DeleteMediaType(sendmt);
 			return E_FAIL;
 		}
 
@@ -144,6 +145,11 @@ int CDXVA2Decoder::get_buffer_dxva(AVFrame *pic)
 	}
 
 	int nSurfaceIndex = pMPCDXVA2Sample->GetDXSurfaceId();
+	if (nSurfaceIndex < 0 || (UINT)nSurfaceIndex >= m_nNumSurfaces || (size_t)nSurfaceIndex >= std::size(m_pD3DSurface)) {
+		DLog(L"CDXVA2Decoder::get_buffer_dxva() : invalid surface index %d (count=%u)", nSurfaceIndex, m_nNumSurfaces);
+		SAFE_RELEASE(pSample);
+		return -1;
+	}
 
 	LPDIRECT3DSURFACE9 pSurface = m_pD3DSurface[nSurfaceIndex];
 
@@ -155,6 +161,11 @@ int CDXVA2Decoder::get_buffer_dxva(AVFrame *pic)
 	pic->data[4] = (uint8_t *)pSample;
 
 	pic->buf[0]  = av_buffer_create(nullptr, 0, release_buffer_dxva, pSample, 0);
+	if (!pic->buf[0]) {
+		pic->data[0] = pic->data[3] = pic->data[4] = nullptr;
+		SAFE_RELEASE(pSample);
+		return -1;
+	}
 
 	return 0;
 }

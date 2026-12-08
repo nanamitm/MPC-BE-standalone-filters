@@ -250,6 +250,19 @@ void* CFormatConverter::GetTempBuffer(const size_t size)
 	return m_pTempBuffer;
 }
 
+void* CFormatConverter::GetSwsTempBuffer(const size_t size)
+{
+	if (size > m_nSwsTempBufferSize) {
+		void* pTmpBuffer = av_realloc(m_pSwsTempBuffer, size + AV_INPUT_BUFFER_PADDING_SIZE);
+		if (pTmpBuffer == nullptr) {
+			return nullptr;
+		}
+		m_pSwsTempBuffer = pTmpBuffer;
+		m_nSwsTempBufferSize = size;
+	}
+	return m_pSwsTempBuffer;
+}
+
 bool CFormatConverter::InitSWSContext()
 {
 	if (m_FProps.avpixfmt == AV_PIX_FMT_NONE) {
@@ -441,6 +454,7 @@ void CFormatConverter::SetConvertFunc()
 		}
 		else if (m_FProps.pftype == PFType_YUV444Px) {
 			m_pConvertFn = &CFormatConverter::convert_yuv444_ayuv_dither_le;
+			m_RequiredAlignment = 32;
 		}
 		break;
 	case PixFmt_YV24:
@@ -461,6 +475,7 @@ void CFormatConverter::SetConvertFunc()
 		}
 		else if (m_FProps.pftype == PFType_YUV420Px) {
 			m_pConvertFn = &CFormatConverter::convert_yuv420_px1x_le;
+			m_RequiredAlignment = 32;
 		}
 		break;
 	case PixFmt_P210:
@@ -471,6 +486,7 @@ void CFormatConverter::SetConvertFunc()
 		}
 		else if (m_FProps.pftype == PFType_YUV422Px) {
 			m_pConvertFn = &CFormatConverter::convert_yuv420_px1x_le;
+			m_RequiredAlignment = 32;
 		}
 		break;
 	case PixFmt_Y410:
@@ -480,6 +496,7 @@ void CFormatConverter::SetConvertFunc()
 		}
 		else if (m_FProps.pftype == PFType_YUV444Px && m_FProps.lumabits <= 10) {
 			m_pConvertFn = &CFormatConverter::convert_yuv444_y410;
+			m_RequiredAlignment = 32;
 		}
 		break;
 	case PixFmt_Y416:
@@ -569,6 +586,15 @@ void CFormatConverter::UpdateOutput(const GUID& subtype, const BITMAPINFOHEADER*
 	}
 
 	m_dstBottomUp = (pBIH->biCompression == BI_RGB && pBIH->biHeight > 0);
+}
+
+size_t CFormatConverter::GetDstBufferSize() const
+{
+	size_t size = 0;
+	for (size_t i = 0; i < 4; i++) {
+		size += (size_t)m_dstStrides[i] * m_dstHeights[i];
+	}
+	return size;
 }
 
 void CFormatConverter::SetOptions(const int rgblevels)
@@ -675,6 +701,9 @@ void CFormatConverter::Cleanup()
 
 	av_freep(&m_pTempBuffer);
 	m_nTempBufferSize = 0;
+
+	av_freep(&m_pSwsTempBuffer);
+	m_nSwsTempBufferSize = 0;
 
 	if (m_rgbCoeffs) {
 		_aligned_free(m_rgbCoeffs);

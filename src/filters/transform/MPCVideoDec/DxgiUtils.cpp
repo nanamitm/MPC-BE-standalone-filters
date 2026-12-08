@@ -27,14 +27,24 @@ typedef HRESULT(WINAPI* PFN_CREATE_DXGI_FACTORY1)(REFIID riid, void** ppFactory)
 
 CDXGIFactory1::CDXGIFactory1()
 {
-	HMODULE hDxgiLib = LoadLibraryW(L"dxgi.dll");
-	if (hDxgiLib) {
-		PFN_CREATE_DXGI_FACTORY1 pfnCreateDXGIFactory1 = (PFN_CREATE_DXGI_FACTORY1)GetProcAddress(hDxgiLib, "CreateDXGIFactory1");
+	m_hDxgiLib = LoadLibraryW(L"dxgi.dll");
+	if (m_hDxgiLib) {
+		PFN_CREATE_DXGI_FACTORY1 pfnCreateDXGIFactory1 = (PFN_CREATE_DXGI_FACTORY1)GetProcAddress(m_hDxgiLib, "CreateDXGIFactory1");
 		if (pfnCreateDXGIFactory1) {
 			HRESULT hr = pfnCreateDXGIFactory1(IID_IDXGIFactory1, (void**)&m_pDXGIFactory1);
+			UNREFERENCED_PARAMETER(hr);
 		}
 	}
 	ASSERT(m_pDXGIFactory1);
+}
+
+CDXGIFactory1::~CDXGIFactory1()
+{
+	m_pDXGIFactory1.Release();
+	if (m_hDxgiLib) {
+		FreeLibrary(m_hDxgiLib);
+		m_hDxgiLib = nullptr;
+	}
 }
 
 IDXGIFactory1* CDXGIFactory1::GetFactory() const

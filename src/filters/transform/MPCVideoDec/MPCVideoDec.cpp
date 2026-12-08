@@ -1132,6 +1132,8 @@ CMPCVideoDecFilter::CMPCVideoDecFilter(LPUNKNOWN lpunk, HRESULT* phr)
 	, m_HWPixFmt(AV_PIX_FMT_NONE)
 	, m_swPixFormat(AV_PIX_FMT_NONE)
 {
+	CDXGIFactory1::AddRefInstance();
+
 	if (phr) {
 		*phr = S_OK;
 	}
@@ -1951,11 +1953,26 @@ void CMPCVideoDecFilter::StartSWPipeline()
 	if (m_hSWDeliverThread) return;
 
 	DLog(L"CMPCVideoDecFilter::StartSWPipeline(): starting SW decode pipeline");
-	m_bSWPipelineFlushing  = false;
+	{
+		CAutoLock lock(&m_csSWPipeline);
+		m_bSWPipelineFlushing   = false;
+		m_bSWPipelineDelivering = false;
+	}
 	m_hSWFrameReady   = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	m_hSWQueueNotFull = CreateEventW(nullptr, FALSE, TRUE,  nullptr);  // initially signaled
 	m_hSWDeliverExit  = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
+	if (!m_hSWFrameReady || !m_hSWQueueNotFull || !m_hSWDeliverExit) {
+		if (m_hSWFrameReady)   { CloseHandle(m_hSWFrameReady);   m_hSWFrameReady   = nullptr; }
+		if (m_hSWQueueNotFull) { CloseHandle(m_hSWQueueNotFull); m_hSWQueueNotFull = nullptr; }
+		if (m_hSWDeliverExit)  { CloseHandle(m_hSWDeliverExit);  m_hSWDeliverExit  = nullptr; }
+		return;
+	}
 	m_hSWDeliverThread = CreateThread(nullptr, 0, SWDeliverThreadProc, this, 0, nullptr);
+	if (!m_hSWDeliverThread) {
+		CloseHandle(m_hSWFrameReady);   m_hSWFrameReady   = nullptr;
+		CloseHandle(m_hSWQueueNotFull); m_hSWQueueNotFull = nullptr;
+		CloseHandle(m_hSWDeliverExit);  m_hSWDeliverExit  = nullptr;
+	}
 }
 
 void CMPCVideoDecFilter::StopSWPipeline()
@@ -1973,6 +1990,8 @@ void CMPCVideoDecFilter::StopSWPipeline()
 	CloseHandle(m_hSWDeliverExit);  m_hSWDeliverExit   = nullptr;
 
 	CAutoLock lock(&m_csSWPipeline);
+	m_bSWPipelineFlushing   = false;
+	m_bSWPipelineDelivering = false;
 	while (!m_swPipelineQueue.empty()) {
 		av_frame_free(&m_swPipelineQueue.front().pFrame);
 		m_swPipelineQueue.pop_front();
@@ -1983,25 +2002,65 @@ void CMPCVideoDecFilter::FlushSWPipeline()
 {
 	if (!m_hSWDeliverThread) return;
 
-	m_bSWPipelineFlushing = true;
+	{
+		CAutoLock lock(&m_csSWPipeline);
+		m_bSWPipelineFlushing = true;
+	}
 	SetEvent(m_hSWFrameReady);  // wake worker to discard pending frames
 
 	for (;;) {
 		{
 			CAutoLock lock(&m_csSWPipeline);
-			if (m_swPipelineQueue.empty()) break;
+			if (m_swPipelineQueue.empty() && !m_bSWPipelineDelivering) break;
 		}
 		Sleep(1);
 	}
+}
+
+void CMPCVideoDecFilter::DrainSWPipeline()
+{
+	WaitSWPipelineIdle(INFINITE);
+}
+
+bool CMPCVideoDecFilter::WaitSWPipelineIdle(const DWORD dwTimeout)
+{
+	if (!m_hSWDeliverThread) return true;
+
+	const ULONGLONG start = GetTickCount64();
+	for (;;) {
+		{
+			CAutoLock lock(&m_csSWPipeline);
+			if (m_swPipelineQueue.empty() && !m_bSWPipelineDelivering) return true;
+		}
+		if (dwTimeout != INFINITE && GetTickCount64() - start >= dwTimeout) {
+			return false;
+		}
+		Sleep(1);
+	}
+}
+
+void CMPCVideoDecFilter::DiscardQueuedSWFrames()
+{
+	if (!m_hSWDeliverThread) return;
+
+	CAutoLock lock(&m_csSWPipeline);
+	while (!m_swPipelineQueue.empty()) {
+		av_frame_free(&m_swPipelineQueue.front().pFrame);
+		m_swPipelineQueue.pop_front();
+	}
+	SetEvent(m_hSWQueueNotFull);
 }
 
 void CMPCVideoDecFilter::PushSWFrame(SWPipelineFrame frame)
 {
 	HANDLE handles[] = { m_hSWQueueNotFull, m_hSWDeliverExit };
 	for (;;) {
-		if (m_bSWPipelineFlushing) {
-			av_frame_free(&frame.pFrame);
-			return;
+		{
+			CAutoLock lock(&m_csSWPipeline);
+			if (m_bSWPipelineFlushing) {
+				av_frame_free(&frame.pFrame);
+				return;
+			}
 		}
 		DWORD dw = WaitForMultipleObjects(2, handles, FALSE, 50);
 		if (dw == WAIT_OBJECT_0 + 1) {  // exit event
@@ -2015,6 +2074,10 @@ void CMPCVideoDecFilter::PushSWFrame(SWPipelineFrame frame)
 	bool bStillHasSpace;
 	{
 		CAutoLock lock(&m_csSWPipeline);
+		if (m_bSWPipelineFlushing) {
+			av_frame_free(&frame.pFrame);
+			return;
+		}
 		m_swPipelineQueue.push_back(std::move(frame));
 		bStillHasSpace = ((int)m_swPipelineQueue.size() < SW_PIPELINE_MAX_QUEUE);
 	}
@@ -2031,6 +2094,15 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 {
 	DLog(L"CMPCVideoDecFilter::SWDeliverThread(): thread started");
 
+	struct ScopedDelivering {
+		CCritSec* cs;
+		bool*     flag;
+		~ScopedDelivering() {
+			CAutoLock lock(cs);
+			*flag = false;
+		}
+	};
+
 	HANDLE handles[] = { m_hSWFrameReady, m_hSWDeliverExit };
 	for (;;) {
 		if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) break;
@@ -2038,12 +2110,17 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 		for (;;) {
 			SWPipelineFrame f;
 			int queueSize;
+			bool bFlushing;
 			{
 				CAutoLock lock(&m_csSWPipeline);
 				if (m_swPipelineQueue.empty()) break;
 				f = m_swPipelineQueue.front();
 				m_swPipelineQueue.pop_front();
 				queueSize = (int)m_swPipelineQueue.size();
+				bFlushing = m_bSWPipelineFlushing;
+				if (!bFlushing && f.pFrame) {
+					m_bSWPipelineDelivering = true;
+				}
 				if (queueSize < SW_PIPELINE_MAX_QUEUE)
 					SetEvent(m_hSWQueueNotFull);
 			}
@@ -2053,11 +2130,13 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 				continue;
 			}
 
-			if (m_bSWPipelineFlushing) {
+			if (bFlushing) {
 				DLog(L"CMPCVideoDecFilter::SWDeliverThread(): flushing — discarding frame %dx%d", f.width, f.height);
 				av_frame_free(&f.pFrame);
 				continue;
 			}
+
+			ScopedDelivering deliveringGuard{ &m_csSWPipeline, &m_bSWPipelineDelivering };
 
 			DLog(L"CMPCVideoDecFilter::SWDeliverThread(): frame %dx%d fmt=%d pts=%I64d  queue=%d",
 				 f.width, f.height, f.pFrame->format, f.pFrame->pts, queueSize);
@@ -2067,7 +2146,7 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 			HRESULT hr;
 
 			DLog(L"CMPCVideoDecFilter::SWDeliverThread(): calling GetDeliveryBuffer");
-			if (FAILED(hr = GetDeliveryBuffer(f.width, f.height, &pOut, GetFrameDuration(), &f.dxvaExtFormat))
+			if (FAILED(hr = GetDeliveryBuffer(f.width, f.height, &pOut, f.rtFrameDuration, &f.dxvaExtFormat))
 				|| FAILED(hr = pOut->GetPointer(&pDataOut))) {
 				DLog(L"CMPCVideoDecFilter::SWDeliverThread(): GetDeliveryBuffer failed hr=0x%08X", hr);
 				av_frame_free(&f.pFrame);
@@ -2083,12 +2162,22 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 					if ((intptr_t)f.pFrame->data[i] % 16u || f.pFrame->linesize[i] % 16u) {
 						DLog(L"CMPCVideoDecFilter::SWDeliverThread(): rawvideo misalign on plane %zu — making aligned copy", i);
 						pTmpFrame = av_frame_alloc();
+						if (!pTmpFrame) {
+							DLog(L"CMPCVideoDecFilter::SWDeliverThread(): av_frame_alloc failed");
+							pConvFrame = nullptr;
+							break;
+						}
 						pTmpFrame->format      = f.pFrame->format;
 						pTmpFrame->width       = f.pFrame->width;
 						pTmpFrame->height      = f.pFrame->height;
 						pTmpFrame->colorspace  = f.pFrame->colorspace;
 						pTmpFrame->color_range = f.pFrame->color_range;
-						av_frame_get_buffer(pTmpFrame, AV_INPUT_BUFFER_PADDING_SIZE);
+						if (av_frame_get_buffer(pTmpFrame, AV_INPUT_BUFFER_PADDING_SIZE) < 0) {
+							DLog(L"CMPCVideoDecFilter::SWDeliverThread(): av_frame_get_buffer failed");
+							av_frame_free(&pTmpFrame);
+							pConvFrame = nullptr;
+							break;
+						}
 						av_image_copy(pTmpFrame->data, pTmpFrame->linesize,
 									  (const uint8_t**)f.pFrame->data, f.pFrame->linesize,
 									  (AVPixelFormat)f.pFrame->format, f.pFrame->width, f.pFrame->height);
@@ -2098,16 +2187,24 @@ DWORD CMPCVideoDecFilter::SWDeliverThread()
 				}
 			}
 
-			DLog(L"CMPCVideoDecFilter::SWDeliverThread(): Converting start  src=%p ls=[%d,%d,%d] dst=%p",
-				 pConvFrame->data[0], pConvFrame->linesize[0], pConvFrame->linesize[1], pConvFrame->linesize[2], pDataOut);
-
-			// Guard against frames with missing planes (can occur with error-concealed HEVC frames)
-			if (!pConvFrame->data[0]) {
-				DLog(L"CMPCVideoDecFilter::SWDeliverThread(): null Y plane, skipping corrupt frame");
+			if (!pConvFrame || !pConvFrame->data[0]) {
+				DLog(L"CMPCVideoDecFilter::SWDeliverThread(): null frame or Y plane, skipping frame");
 				if (pTmpFrame) av_frame_free(&pTmpFrame);
 				av_frame_free(&f.pFrame);
 				continue;
 			}
+
+			const size_t reqSize = m_FormatConverter.GetDstBufferSize();
+			const long outSize = pOut->GetSize();
+			if (reqSize == 0 || outSize < 0 || (size_t)outSize < reqSize) {
+				DLog(L"CMPCVideoDecFilter::SWDeliverThread(): output sample too small (%ld < %Iu) — frame dropped", outSize, reqSize);
+				if (pTmpFrame) av_frame_free(&pTmpFrame);
+				av_frame_free(&f.pFrame);
+				continue;
+			}
+
+			DLog(L"CMPCVideoDecFilter::SWDeliverThread(): Converting start  src=%p ls=[%d,%d,%d] dst=%p",
+				 pConvFrame->data[0], pConvFrame->linesize[0], pConvFrame->linesize[1], pConvFrame->linesize[2], pDataOut);
 
 			m_FormatConverter.Converting(pDataOut, pConvFrame);
 			DLog(L"CMPCVideoDecFilter::SWDeliverThread(): Converting done");
@@ -2276,10 +2373,12 @@ HRESULT CMPCVideoDecFilter::FindDecoderConfiguration()
 					if (DXVA2_H264_VLD_Intel == guid) {
 						const int width_mbs  = m_nSurfaceWidth / 16;
 						const int height_mbs = m_nSurfaceHeight / 16;
-						const int max_ref_frames_dpb41 = std::min(11, 32768 / (width_mbs * height_mbs));
-						if (m_pAVCtx->refs > max_ref_frames_dpb41) {
-							DLog(L"    => Too many reference frames for Intel H.264 ClearVideo decoder, skip");
-							continue;
+						if (width_mbs > 0 && height_mbs > 0) {
+							const int max_ref_frames_dpb41 = std::min(11, 32768 / (width_mbs * height_mbs));
+							if (m_pAVCtx->refs > max_ref_frames_dpb41) {
+								DLog(L"    => Too many reference frames for Intel H.264 ClearVideo decoder, skip");
+								continue;
+							}
 						}
 					}
 
@@ -3009,7 +3108,7 @@ void CMPCVideoDecFilter::BuildOutputFormat()
 		}
 	}
 
-	if (m_bSwConvertToRGB || av_pfdesc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)) {
+	if (m_bSwConvertToRGB || (av_pfdesc && (av_pfdesc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL)))) {
 		if (!m_fPixFmts[PixFmt_RGB32] || nSwCount == 0) {
 			// if RGB32 has not been added yet, then add it to the end of the list
 			nSwIndex[nSwCount++] = PixFmt_RGB32;
@@ -3125,6 +3224,9 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 		MPEG2VIDEOINFO *mp2vi = (MPEG2VIDEOINFO *)pmt->Format();
 		extralen += 7;
 		extra = (uint8_t *)av_mallocz(extralen + AV_INPUT_BUFFER_PADDING_SIZE);
+		if (!extra) {
+			return;
+		}
 		extra[0] = 1;
 		extra[1] = (BYTE)mp2vi->dwProfile;
 		extra[2] = 0;
@@ -3149,10 +3251,12 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 				if (p + len > end) {
 					break;
 				}
-				if ((p[2] & 0x1F) == 7)
-					bSPS = TRUE;
-				if ((p[2] & 0x1F) == 8)
-					bPPS = TRUE;
+				if (len >= 3) {
+					if ((p[2] & 0x1F) == 7)
+						bSPS = TRUE;
+					if ((p[2] & 0x1F) == 8)
+						bPPS = TRUE;
+				}
 				ps_count++;
 				p += len;
 			}
@@ -3165,6 +3269,9 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 		DLog(L"CMPCVideoDecFilter::AllocExtradata() : processing extradata of %d bytes", extralen);
 		// Just copy extradata for other formats
 		extra = (uint8_t *)av_mallocz(extralen + AV_INPUT_BUFFER_PADDING_SIZE);
+		if (!extra) {
+			return;
+		}
 		getExtraData((const BYTE *)pmt->Format(), pmt->FormatType(), pmt->FormatLength(), extra, nullptr);
 
 		if (m_CodecId == AV_CODEC_ID_H264) {
@@ -3185,6 +3292,7 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 					case NALU_TYPE_HEVC_PPS:
 						if (nalu_type == NALU_TYPE_HEVC_VPS) {
 							if (vps_present) continue;
+							if (Nalu.GetDataLength() <= 2) break;
 							vc_params_t params = { 0 };
 							if (!HEVCParser::ParseVideoParameterSet(Nalu.GetDataBuffer() + 2, Nalu.GetDataLength() - 2, params)) {
 								break;
@@ -3192,6 +3300,7 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 							vps_present = TRUE;
 						} else if (nalu_type == NALU_TYPE_HEVC_SPS) {
 							if (sps_present) continue;
+							if (Nalu.GetDataLength() <= 2) break;
 							vc_params_t params = { 0 };
 							if (!HEVCParser::ParseSequenceParameterSet(Nalu.GetDataBuffer() + 2, Nalu.GetDataLength() - 2, params)) {
 								break;
@@ -3206,6 +3315,10 @@ void CMPCVideoDecFilter::AllocExtradata(const CMediaType* pmt)
 						static const UINT start_code_size = sizeof(start_code);
 
 						dst = (BYTE *)av_realloc_f(dst, dst_len + Nalu.GetDataLength() + start_code_size + AV_INPUT_BUFFER_PADDING_SIZE, 1);
+						if (!dst) {
+							vps_present = sps_present = pps_present = FALSE;
+							break;
+						}
 						memcpy(dst + dst_len, start_code, start_code_size);
 						dst_len += start_code_size;
 						memcpy(dst + dst_len, Nalu.GetDataBuffer(), Nalu.GetDataLength());
@@ -3556,7 +3669,10 @@ HRESULT CMPCVideoDecFilter::BeginFlush()
 
 HRESULT CMPCVideoDecFilter::EndFlush()
 {
-	m_bSWPipelineFlushing = false;
+	{
+		CAutoLock lock(&m_csSWPipeline);
+		m_bSWPipelineFlushing = false;
+	}
 
 	CAutoLock cAutoLock(&m_csReceive);
 	HRESULT hr =  __super::EndFlush();
@@ -3624,6 +3740,7 @@ HRESULT CMPCVideoDecFilter::EndOfStream()
 	m_pMSDKDecoder
 		? m_pMSDKDecoder->EndOfStream()
 		: Decode(nullptr, 0, INVALID_TIME, INVALID_TIME);
+	DrainSWPipeline();
 
 	return __super::EndOfStream();
 }
@@ -3921,10 +4038,14 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 				}
 			}
 			else if (m_CodecId == AV_CODEC_ID_VP8 || m_CodecId == AV_CODEC_ID_VP9) {
-				const BOOL bKeyFrame = (m_CodecId == AV_CODEC_ID_VP8) ? !(avpkt->data[0] & 1) : !(avpkt->data[0] & 4);
-				if (bKeyFrame) {
-					DLog(L"CMPCVideoDecFilter::DecodeInternal(): Found VP8/9 key-frame, resuming decoding");
-					m_bWaitingForKeyFrame = FALSE;
+				if (avpkt->data && avpkt->size > 0) {
+					const BOOL bKeyFrame = (m_CodecId == AV_CODEC_ID_VP8) ? !(avpkt->data[0] & 1) : !(avpkt->data[0] & 4);
+					if (bKeyFrame) {
+						DLog(L"CMPCVideoDecFilter::DecodeInternal(): Found VP8/9 key-frame, resuming decoding");
+						m_bWaitingForKeyFrame = FALSE;
+					} else {
+						return S_OK;
+					}
 				} else {
 					return S_OK;
 				}
@@ -4082,16 +4203,21 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 			SWPipelineFrame pf;
 			pf.pFrame = av_frame_clone(frame);
 			if (pf.pFrame) {
-				pf.rtStart       = rtStartIn;
-				pf.rtStop        = rtStopIn;
-				pf.bSampleTime   = bSampleTime;
-				pf.dxvaExtFormat = dxvaExtFormat;
-				pf.width         = w;
-				pf.height        = h;
+				pf.rtStart         = rtStartIn;
+				pf.rtStop          = rtStopIn;
+				pf.rtFrameDuration = GetFrameDuration();
+				pf.bSampleTime     = bSampleTime;
+				pf.dxvaExtFormat   = dxvaExtFormat;
+				pf.width           = w;
+				pf.height          = h;
 				if (!m_hSWDeliverThread) StartSWPipeline();
-				DLog(L"CMPCVideoDecFilter::DecodeInternal(): SW frame decoded  %dx%d fmt=%d pts=%I64d — pushing to pipeline",
-					 w, h, frame->format, frame->pts);
-				PushSWFrame(std::move(pf));
+				if (m_hSWDeliverThread) {
+					DLog(L"CMPCVideoDecFilter::DecodeInternal(): SW frame decoded  %dx%d fmt=%d pts=%I64d — pushing to pipeline",
+						 w, h, frame->format, frame->pts);
+					PushSWFrame(std::move(pf));
+				} else {
+					av_frame_free(&pf.pFrame);
+				}
 			} else {
 				DLog(L"CMPCVideoDecFilter::DecodeInternal(): av_frame_clone failed for SW frame %dx%d", w, h);
 			}
@@ -4102,6 +4228,14 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 
 		if (FAILED(hr = GetDeliveryBuffer(w, h, &pOut, GetFrameDuration(), &dxvaExtFormat)) || FAILED(hr = pOut->GetPointer(&pDataOut))) {
 			DLog(L"CMPCVideoDecFilter::DecodeInternal(): GetDeliveryBuffer failed hr=0x%08X (%dx%d) — decoded frame dropped", hr, w, h);
+			av_frame_unref(frame);
+			continue;
+		}
+
+		const size_t reqSize = m_FormatConverter.GetDstBufferSize();
+		const long outSize = pOut->GetSize();
+		if (reqSize == 0 || outSize < 0 || (size_t)outSize < reqSize) {
+			DLog(L"CMPCVideoDecFilter::DecodeInternal(): output sample too small (%ld < %Iu) — decoded frame dropped", outSize, reqSize);
 			av_frame_unref(frame);
 			continue;
 		}
@@ -4141,9 +4275,9 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 					}
 				}
 
-				device_hwctx->device_context->CopySubresourceRegion(m_pStagingD3D11Texture2D, 0, 0, 0, 0, texture, index, nullptr);
-
 				device_hwctx->lock(device_hwctx->lock_ctx);
+
+				device_hwctx->device_context->CopySubresourceRegion(m_pStagingD3D11Texture2D, 0, 0, 0, 0, texture, index, nullptr);
 
 				D3D11_MAPPED_SUBRESOURCE mappedResource = {};
 				hr = device_hwctx->device_context->Map(m_pStagingD3D11Texture2D, 0, D3D11_MAP_READ, 0, &mappedResource);
@@ -4246,6 +4380,7 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 
 				if (cuStatus != cuda::CUDA_SUCCESS) {
 					DLog(L"CMPCVideoDecFilter::DecodeInternal() : Cuda cuMemcpy2DAsync() failed");
+					cuda_fns->cuCtxPopCurrent(nullptr);
 					av_frame_unref(frame);
 					continue;
 				}
@@ -4270,12 +4405,18 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 					if ((intptr_t)m_pFrame->data[i] % 16u || m_pFrame->linesize[i] % 16u) {
 						// copy the frame, its not aligned properly and would crash later
 						pTmpFrame = av_frame_alloc();
+						if (!pTmpFrame) {
+							break;
+						}
 						pTmpFrame->format      = m_pFrame->format;
 						pTmpFrame->width       = m_pFrame->width;
 						pTmpFrame->height      = m_pFrame->height;
 						pTmpFrame->colorspace  = m_pFrame->colorspace;
 						pTmpFrame->color_range = m_pFrame->color_range;
-						av_frame_get_buffer(pTmpFrame, AV_INPUT_BUFFER_PADDING_SIZE);
+						if (av_frame_get_buffer(pTmpFrame, AV_INPUT_BUFFER_PADDING_SIZE) < 0) {
+							av_frame_free(&pTmpFrame);
+							break;
+						}
 						av_image_copy(pTmpFrame->data, pTmpFrame->linesize, (const uint8_t**)m_pFrame->data, m_pFrame->linesize, (AVPixelFormat)m_pFrame->format, m_pFrame->width, m_pFrame->height);
 						break;
 					}
@@ -4432,7 +4573,7 @@ HRESULT CMPCVideoDecFilter::Decode(const BYTE *buffer, int buflen, REFERENCE_TIM
 // change colorspace details/output media format
 // 1 - change swscaler colorspace details
 // 2 - change output media format
-HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
+HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType, const bool bDrainSWPipeline/* = true*/)
 {
 	HRESULT hr = S_OK;
 
@@ -4440,8 +4581,11 @@ HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
 		return hr;
 	}
 
-	// change swscaler colorspace details
+	// Drain SW worker before updating format converter or output media type
 	if (nType >= 1) {
+		if (bDrainSWPipeline) {
+			DrainSWPipeline();
+		}
 		m_FormatConverter.SetOptions(m_nSwRGBLevels);
 	}
 
@@ -4452,24 +4596,10 @@ HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
 
 		IPin* pPin = m_pOutput->GetConnected();
 		if (IsVideoRenderer(GetFilterFromPin(pPin))) {
-			// EC_DISPLAY_CHANGED is meant for a presenter/renderer to announce that
-			// *it* just reset its D3D device (see SyncRenderer.cpp's OnResetDevice()
-			// and EVRAllocatorPresenter.cpp, both literally quoting MS docs: "Presenter
-			// should send this message" after ResetDevice()). Using it here to mean
-			// "the decoder's output format changed" is a different thing entirely, and
-			// quartz.dll's default filter graph manager reacts to it by automatically
-			// Stop()-ing (and restarting) the whole graph on its own worker thread -
-			// confirmed via logging that this is exactly what was forcing
-			// CompleteConnect(PINDIR_OUTPUT)/PostConnect() to run again ~100ms later,
-			// recreating the D3D11 device a 2nd/3rd time within under a second at
-			// startup. That device churn is the root cause of a separate bug (D3D11
-			// startup/renderer-switch sometimes showing no video - GPU resource cleanup
-			// from rapid device recreation can leave a freshly (re)committed allocator's
-			// buffer creation failing for several seconds). Send the new media type the
-			// same in-place way ReconnectOutput() already does for resolution changes -
-			// CD3D11Decoder::DeliverFrame() already checks m_bSendMediaType and carries
-			// it on the next delivered sample - instead of forcing a connection-level
-			// reconnect via EC_DISPLAY_CHANGED.
+			// For MODE_D3D11 / MODE_DXVA2, keep in-place media type switching
+			// (SetMediaType + m_bSendMediaType) to avoid D3D device churn from
+			// EC_DISPLAY_CHANGED. For MODE_SOFTWARE, renegotiate the allocator via
+			// ReceiveConnection so sample buffers are resized for the new format.
 			int nNumber;
 			VFormatDesc* pFormats;
 			GetOutputFormats(nNumber, &pFormats);
@@ -4477,10 +4607,42 @@ HRESULT CMPCVideoDecFilter::ChangeOutputMediaFormat(int nType)
 			for (int i = 0; i < nNumber * 2; i++) {
 				CMediaType mt;
 				if (SUCCEEDED(GetMediaType(i, &mt)) && pPin->QueryAccept(&mt) == S_OK) {
-					m_pOutput->SetMediaType(&mt);
-					m_bSendMediaType = true;
-					bSent = true;
-					break;
+					if (m_nDecoderMode == MODE_SOFTWARE) {
+						bool tryReceiveConnection = true;
+						for (;;) {
+							HRESULT hrRC = pPin->ReceiveConnection(m_pOutput, &mt);
+							if (SUCCEEDED(hrRC)) {
+								CComPtr<IMediaSample> pOut;
+								if (SUCCEEDED(m_pOutput->GetDeliveryBuffer(&pOut, nullptr, nullptr, 0))) {
+									AM_MEDIA_TYPE* pmt = nullptr;
+									if (SUCCEEDED(pOut->GetMediaType(&pmt)) && pmt) {
+										CMediaType mt2 = *pmt;
+										m_pOutput->SetMediaType(&mt2);
+										DeleteMediaType(pmt);
+									} else {
+										m_pOutput->SetMediaType(&mt);
+									}
+									m_bSendMediaType = true;
+									bSent = true;
+								}
+							} else if (hrRC == VFW_E_BUFFERS_OUTSTANDING && tryReceiveConnection) {
+								DLog(L"CMPCVideoDecFilter::ChangeOutputMediaFormat() : VFW_E_BUFFERS_OUTSTANDING, flushing data ...");
+								m_pOutput->DeliverBeginFlush();
+								m_pOutput->DeliverEndFlush();
+								tryReceiveConnection = false;
+								continue;
+							}
+							break;
+						}
+						if (bSent) {
+							break;
+						}
+					} else {
+						m_pOutput->SetMediaType(&mt);
+						m_bSendMediaType = true;
+						bSent = true;
+						break;
+					}
 				}
 			}
 			hr = bSent ? S_OK : E_FAIL;
@@ -5004,9 +5166,9 @@ HRESULT CMPCVideoDecFilter::DetectVideoCard_EVR(IPin *pPin)
 					D3DDEVICE_CREATION_PARAMETERS DevPar9;
 					hr = pD3DDev9->GetCreationParameters(&DevPar9);
 					if (SUCCEEDED(hr)) {
-						IDirect3D9* pD3D9;
+						CComPtr<IDirect3D9> pD3D9;
 						hr = pD3DDev9->GetDirect3D(&pD3D9);
-						if (SUCCEEDED(hr)) {
+						if (SUCCEEDED(hr) && pD3D9) {
 							D3DADAPTER_IDENTIFIER9 AdapID9;
 							hr = pD3D9->GetAdapterIdentifier(DevPar9.AdapterOrdinal, 0, &AdapID9);
 							if (SUCCEEDED(hr)) {
@@ -5021,7 +5183,6 @@ HRESULT CMPCVideoDecFilter::DetectVideoCard_EVR(IPin *pPin)
 								m_strDeviceDescription.Format(L"%hs (%04X:%04X)", AdapID9.Description, m_nPCIVendor, m_nPCIDevice);
 							}
 						}
-						pD3D9->Release();
 					}
 					pD3DDev9->Release();
 					pDevMan9->UnlockDevice(hDevice, FALSE);
@@ -5261,7 +5422,15 @@ STDMETHODIMP CMPCVideoDecFilter::SetSwRefresh(int nValue)
 
 	if (nValue &&
 			((m_pAVCtx && m_nDecoderMode == MODE_SOFTWARE) || m_pMSDKDecoder)) {
-		ChangeOutputMediaFormat(nValue);
+		// Called from the UI thread: never wait without limit for the SW worker,
+		// it can be blocked in the renderer for as long as the graph is paused.
+		// Drop frames that are queued but not delivered yet, then give a frame
+		// that is being converted/delivered a bounded time to finish.
+		DiscardQueuedSWFrames();
+		if (!WaitSWPipelineIdle(500)) {
+			DLog(L"CMPCVideoDecFilter::SetSwRefresh() : SW worker still delivering (graph paused?), continuing");
+		}
+		ChangeOutputMediaFormat(nValue, false);
 	}
 	return S_OK;
 }

@@ -76,8 +76,8 @@ HRESULT CFormatConverter::ConvertGeneric(CONV_FUNC_PARAMS)
         else if (m_dstBottomUp) {
             // flip the image, if necessary
             dst[0] += dstStride[0] * (height - 1);
-            const ptrdiff_t dstStride2 = -dstStride[0];
-            int ret = sws_scale2(m_pSwsContext, src, srcStride, 0, height, dst, &dstStride2);
+            const ptrdiff_t dstStride2[4] = { -dstStride[0], 0, 0, 0 };
+            int ret = sws_scale2(m_pSwsContext, src, srcStride, 0, height, dst, dstStride2);
             break;
         }
         int ret = sws_scale2(m_pSwsContext, src, srcStride, 0, height, dst, dstStride);
@@ -104,7 +104,7 @@ HRESULT CFormatConverter::ConvertToAYUV(CONV_FUNC_PARAMS)
         ptrdiff_t tmpStride[4] = {0};
         ptrdiff_t scaleStride = FFALIGN(width, 32);
 
-        uint8_t* pTmpBuffer = (uint8_t*)GetTempBuffer(height * scaleStride * 3);
+        uint8_t* pTmpBuffer = (uint8_t*)GetSwsTempBuffer(height * scaleStride * 3);
         if (pTmpBuffer == nullptr) {
             return E_OUTOFMEMORY;
         }
@@ -180,7 +180,7 @@ HRESULT CFormatConverter::ConvertToPX1X(CONV_FUNC_PARAMS, int chromaVertical)
         ptrdiff_t tmpStride[4] = {0};
         ptrdiff_t scaleStride = FFALIGN(width, 32) * 2;
 
-        uint8_t* pTmpBuffer = (uint8_t*)GetTempBuffer(height * scaleStride * 2);
+        uint8_t* pTmpBuffer = (uint8_t*)GetSwsTempBuffer(height * scaleStride * 2);
         if (pTmpBuffer == nullptr) {
             return E_OUTOFMEMORY;
         }
@@ -300,7 +300,7 @@ HRESULT CFormatConverter::ConvertToY410(CONV_FUNC_PARAMS)
         ptrdiff_t tmpStride[4] = {0};
         ptrdiff_t scaleStride = FFALIGN(width, 32);
 
-        uint8_t* pTmpBuffer = (uint8_t*)GetTempBuffer(height * scaleStride * 6);
+        uint8_t* pTmpBuffer = (uint8_t*)GetSwsTempBuffer(height * scaleStride * 6);
         if (pTmpBuffer == nullptr) {
             return E_OUTOFMEMORY;
         }
@@ -361,7 +361,7 @@ HRESULT CFormatConverter::ConvertToY416(CONV_FUNC_PARAMS)
         ptrdiff_t tmpStride[4] = {0};
         ptrdiff_t scaleStride = FFALIGN(width, 32);
 
-        uint8_t* pTmpBuffer = (uint8_t*)GetTempBuffer(height * scaleStride * 6);
+        uint8_t* pTmpBuffer = (uint8_t*)GetSwsTempBuffer(height * scaleStride * 6);
         if (pTmpBuffer == nullptr) {
             return E_OUTOFMEMORY;
         }

@@ -163,30 +163,37 @@ HRESULT CVideoDecDXVAAllocator::Alloc()
 		m_ppRTSurfaceArray[0]->GetDevice(&pDev);
 
 		// Important : create samples in reverse order !
-		for (m_lAllocated = m_lCount - 1; m_lAllocated >= 0; m_lAllocated--) {
+		for (long i = m_lCount - 1; i >= 0; i--) {
 			// fill the surface in black, to avoid the "green screen" in case the first frame fails to decode.
 			if (pDev) {
-				pDev->ColorFill(m_ppRTSurfaceArray[m_lAllocated], nullptr, D3DCOLOR_XYUV(0, 128, 128));
+				pDev->ColorFill(m_ppRTSurfaceArray[i], nullptr, D3DCOLOR_XYUV(0, 128, 128));
 			}
 
 			CDXVA2Sample *pSample = DNew CDXVA2Sample(this, &hr);
 			if (pSample == nullptr) {
 				hr = E_OUTOFMEMORY;
+				Free();
 				break;
 			}
 			if (FAILED(hr)) {
+				delete pSample;
+				Free();
 				break;
 			}
 			// Assign the Direct3D surface pointer and the index.
-			pSample->SetSurface(m_lAllocated, m_ppRTSurfaceArray[m_lAllocated]);
+			pSample->SetSurface(i, m_ppRTSurfaceArray[i]);
 
 			// Add to the sample list.
 			m_lFree.Add(pSample);
 		}
 
-		hr = m_pVideoDecFilter->CreateDXVA2Decoder(m_ppRTSurfaceArray, m_lCount);
-		if (FAILED(hr)) {
-			Free();
+		if (SUCCEEDED(hr)) {
+			m_lAllocated = m_lCount;
+
+			hr = m_pVideoDecFilter->CreateDXVA2Decoder(m_ppRTSurfaceArray, m_lCount);
+			if (FAILED(hr)) {
+				Free();
+			}
 		}
 	}
 

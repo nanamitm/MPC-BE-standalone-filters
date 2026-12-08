@@ -223,16 +223,22 @@ void CD3D11SurfaceAllocator::Free(void)
 STDMETHODIMP CD3D11SurfaceAllocator::ReleaseBuffer(IMediaSample *pSample)
 {
     CD3D11MediaSample *pD3D11Sample = dynamic_cast<CD3D11MediaSample *>(pSample);
-    if (pD3D11Sample && pD3D11Sample->m_pAllocatorCookie != m_pFramesCtx)
+    if (pD3D11Sample)
     {
-        DLog(L"CD3D11SurfaceAllocator::ReleaseBuffer: Freeing late sample");
-        delete pD3D11Sample;
-        return S_OK;
+        bool bLateSample = false;
+        {
+            CAutoLock lock(this);
+            bLateSample = (pD3D11Sample->m_pAllocatorCookie != m_pFramesCtx);
+        }
+        if (bLateSample)
+        {
+            DLog(L"CD3D11SurfaceAllocator::ReleaseBuffer: Freeing late sample");
+            delete pD3D11Sample;
+            return S_OK;
+        }
     }
-    else
-    {
-        return __super::ReleaseBuffer(pSample);
-    }
+
+    return __super::ReleaseBuffer(pSample);
 }
 
 STDMETHODIMP_(void) CD3D11SurfaceAllocator::ForceDecommit()

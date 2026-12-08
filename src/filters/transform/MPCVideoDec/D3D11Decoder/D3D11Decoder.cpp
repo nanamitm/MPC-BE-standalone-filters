@@ -270,6 +270,10 @@ HRESULT CD3D11Decoder::CreateD3D11Decoder(AVCodecContext* c)
 	}
 
 	m_pOutputViews = (ID3D11VideoDecoderOutputView**)av_calloc(m_dwSurfaceCount, sizeof(*m_pOutputViews));
+	if (!m_pOutputViews) {
+		m_nOutputViews = 0;
+		return E_OUTOFMEMORY;
+	}
 	m_nOutputViews = m_dwSurfaceCount;
 
 	// allocate output views for the frames
@@ -390,12 +394,16 @@ HRESULT CD3D11Decoder::FindVideoServiceConversion(AVCodecContext* c, enum AVCode
 			DLog(L"    => Attempt : %s", GetDXVAModeString(guid));
 
 			if (DXVA2_H264_VLD_Intel == guid) {
-				const int width_mbs = m_dwSurfaceWidth / 16;
-				const int height_mbs = m_dwSurfaceHeight / 16;
-				const int max_ref_frames_dpb41 = std::min(11, 32768 / (width_mbs * height_mbs));
-				if (c->refs > max_ref_frames_dpb41) {
-					DLog(L"    => Too many reference frames for Intel H.264 ClearVideo decoder, skip");
-					continue;
+				const DWORD surfaceWidth  = c->coded_width  > 0 ? dxva_align_dimensions(c->codec_id, c->coded_width)  : m_dwSurfaceWidth;
+				const DWORD surfaceHeight = c->coded_height > 0 ? dxva_align_dimensions(c->codec_id, c->coded_height) : m_dwSurfaceHeight;
+				const int width_mbs  = surfaceWidth / 16;
+				const int height_mbs = surfaceHeight / 16;
+				if (width_mbs > 0 && height_mbs > 0) {
+					const int max_ref_frames_dpb41 = std::min(11, 32768 / (width_mbs * height_mbs));
+					if (c->refs > max_ref_frames_dpb41) {
+						DLog(L"    => Too many reference frames for Intel H.264 ClearVideo decoder, skip");
+						continue;
+					}
 				}
 			}
 
@@ -505,8 +513,10 @@ HRESULT CD3D11Decoder::ReInitD3D11Decoder(AVCodecContext* c)
 		// verify we were able to decommit all its resources
 		if (m_pAllocator->DecommitInProgress()) {
 			DLog(L"CD3D11Decoder::ReInitD3D11Decoder() : WARNING! D3D11 Allocator is still busy, trying to flush downstream");
-			m_pFilter->GetOutputPin()->GetConnected()->BeginFlush();
-			m_pFilter->GetOutputPin()->GetConnected()->EndFlush();
+			if (IPin* pConnected = m_pFilter->GetOutputPin()->GetConnected()) {
+				pConnected->BeginFlush();
+				pConnected->EndFlush();
+			}
 			if (m_pAllocator->DecommitInProgress()) {
 				DLog(L"CD3D11Decoder::ReInitD3D11Decoder() : WARNING! Flush had no effect, decommit of the allocator still not complete");
 				m_pAllocator->ForceDecommit();
@@ -570,6 +580,8 @@ HRESULT CD3D11Decoder::PostConnect(AVCodecContext* c, IPin* pPin)
 {
 	DLog(L"CD3D11Decoder::PostConnect()");
 
+	DestroyDecoder(false);
+
 	if (m_pAllocator) {
 		m_pAllocator->DecoderDestruct();
 		SAFE_RELEASE(m_pAllocator);
@@ -600,6 +612,10 @@ HRESULT CD3D11Decoder::PostConnect(AVCodecContext* c, IPin* pPin)
 
 	// allocate and fill device context
 	m_pDevCtx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+	if (!m_pDevCtx) {
+		SAFE_RELEASE(pD3D11Device);
+		return E_OUTOFMEMORY;
+	}
 	AVD3D11VADeviceContext* pDeviceContext = (AVD3D11VADeviceContext*)((AVHWDeviceContext*)m_pDevCtx->data)->hwctx;
 	pDeviceContext->device = pD3D11Device;
 
@@ -757,6 +773,7 @@ HRESULT CD3D11Decoder::DeliverFrame()
 			VIDEOINFOHEADER2* vih2 = (VIDEOINFOHEADER2*)sendmt->pbFormat;
 			pBMI = &vih2->bmiHeader;
 		} else {
+			DeleteMediaType(sendmt);
 			return E_FAIL;
 		}
 
@@ -849,11 +866,20 @@ int CD3D11Decoder::get_d3d11_buffer(struct AVCodecContext* c, AVFrame* frame, in
 	if (pDec->m_pAllocator) {
 		IMediaSample* pSample = nullptr;
 		hr = pDec->m_pAllocator->GetBuffer(&pSample, nullptr, nullptr, 0);
-		if (SUCCEEDED(hr)) {
+		if (SUCCEEDED(hr) && pSample) {
 			CD3D11MediaSample* pD3D11Sample = dynamic_cast<CD3D11MediaSample*>(pSample);
+			if (!pD3D11Sample) {
+				pSample->Release();
+				return -1;
+			}
 
 			// fill the frame from the sample, including a reference to the sample
-			pD3D11Sample->GetAVFrameBuffer(frame);
+			hr = pD3D11Sample->GetAVFrameBuffer(frame);
+			if (FAILED(hr)) {
+				av_frame_unref(frame);
+				pD3D11Sample->Release();
+				return -1;
+			}
 
 			frame->width = c->coded_width;
 			frame->height = c->coded_height;
