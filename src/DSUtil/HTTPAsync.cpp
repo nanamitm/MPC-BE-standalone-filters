@@ -279,6 +279,10 @@ HRESULT CHTTPAsync::Connect(LPCWSTR lpszURL, DWORD dwTimeOut/* = INFINITE*/, LPC
 		auto hr = SendRequest(lpszCustomHeader, dwTimeOut, true);
 		if (hr != S_OK) {
 			if (hr == E_CHANGED_STATE && !m_url_redirect_str.IsEmpty()) {
+				if (redirectCount + 1 >= kMaxRedirects) {
+					DLog(L"CHTTPAsync::Connect() : too many redirects, exit");
+					return E_FAIL;
+				}
 				continue;
 			}
 
