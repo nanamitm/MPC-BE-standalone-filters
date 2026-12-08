@@ -61,6 +61,7 @@ private:
 	bool m_bNeedSyncpoint = false;
 	bool m_bStereoDownmix = false;
 	bool m_bNeedReinit    = false;
+	int  m_appliedDRC     = -1;
 
 	bool m_bNeedMix       = false;
 	bool m_spatialOutput = false;

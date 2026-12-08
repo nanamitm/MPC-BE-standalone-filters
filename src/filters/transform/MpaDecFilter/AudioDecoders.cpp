@@ -95,6 +95,11 @@ std::unique_ptr<BYTE[]> DecodeDvdLPCM(unsigned& dst_size, SampleFormat& dst_sf, 
 
 std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf, BYTE* src, unsigned& src_size, const DVDA_INFO& a)
 {
+	if (a.channels1 > 4 || a.channels2 > 4
+		|| a.samplerate1 == 0 || a.samplerate2 == 0 || a.samplerate1 < a.samplerate2) {
+		return nullptr;
+	}
+
 	const unsigned raw_group1_size = a.channels1 * a.bitdepth1 / 4;
 	const unsigned raw_group2_size = a.channels2 * a.bitdepth2 / 4;
 	const unsigned raw_group2_factor = a.samplerate1 / a.samplerate2;
@@ -108,7 +113,8 @@ std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 	const unsigned channels = a.channels1 + a.channels2;
 	const unsigned allsamples = blocks * 2 * channels;
 
-	dst_size = allsamples * (a.bitdepth1 <= 16 ? 2 : 4); // convert to 16 and 32-bit
+	const bool is_s16 = (a.bitdepth1 == 16 && a.bitdepth2 == 16 && a.samplerate1 == a.samplerate2);
+	dst_size = allsamples * (is_s16 ? 2 : 4); // convert to 16 and 32-bit
 	std::unique_ptr<BYTE[]> dst(new(std::nothrow) BYTE[dst_size]);
 	if (!dst) {
 		return nullptr;
@@ -198,17 +204,16 @@ std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 
 		unsigned raw_group2_index = 0;
 
-		while (buf_inp + raw_group1_size + (raw_group2_index == 0 ? raw_group2_size : 0) <= buf + src_size) {
+		while (buf_inp + raw_group1_size + (raw_group2_index == 0 ? raw_group2_size : 0) <= buf + src_size
+				&& buf_out + pcm_group1_size + pcm_group2_size <= data + dst_size) {
 			int pcm_byte_index;
 			pcm_byte_index = 0;
 			if (raw_group2_index == 0) {
 				for (unsigned i = 0; i < 2 * a.channels2; i++) {
 					switch (a.bitdepth2) {
 					case 16:
-						if (a.bitdepth1 > 16) {
-							pcm_group2_pack[pcm_byte_index++] = 0;
-							pcm_group2_pack[pcm_byte_index++] = 0;
-						}
+						pcm_group2_pack[pcm_byte_index++] = 0;
+						pcm_group2_pack[pcm_byte_index++] = 0;
 						pcm_group2_pack[pcm_byte_index++] = buf_inp[2 * i + 1];
 						pcm_group2_pack[pcm_byte_index++] = buf_inp[2 * i];
 						break;
@@ -241,6 +246,8 @@ std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 			for (unsigned i = 0; i < 2 * a.channels1; i++) {
 				switch (a.bitdepth1) {
 				case 16:
+					pcm_group1_pack[pcm_byte_index++] = 0;
+					pcm_group1_pack[pcm_byte_index++] = 0;
 					pcm_group1_pack[pcm_byte_index++] = buf_inp[2 * i + 1];
 					pcm_group1_pack[pcm_byte_index++] = buf_inp[2 * i];
 					break;
@@ -279,7 +286,7 @@ std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 	if (a.groupassign >= 18) {
 		unsigned last = (a.groupassign == 20) ? 5 : 4;
 
-		if (a.bitdepth1 == 16) {
+		if (dst_sf == SAMPLE_FMT_S16) {
 			uint16_t* dst16 = (uint16_t*)dst.get();
 			for (unsigned i = 0; i < allsamples; i += channels) {
 				std::swap(dst16[i + 2], dst16[i + 4]);
@@ -301,6 +308,17 @@ std::unique_ptr<BYTE[]> DecodeDvdaLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 
 std::unique_ptr<BYTE[]> DecodeHdmvLPCM(unsigned& dst_size, SampleFormat& dst_sf, BYTE* src, unsigned& src_size, const unsigned channels, const unsigned bitdepth, const BYTE channel_conf)
 {
+	if (channels == 0 || channels > 8 || channel_conf >= std::size(s_scmap_hdmv)) {
+		return nullptr;
+	}
+
+	auto& remap = s_scmap_hdmv[channel_conf].ch;
+	for (unsigned j = 0; j < channels; ++j) {
+		if (remap[j] >= channels) {
+			return nullptr;
+		}
+	}
+
 	const unsigned framesize = ((channels + 1) & ~1) * ((bitdepth + 7) / 8);
 	if (!framesize) {
 		return nullptr;
@@ -312,8 +330,6 @@ std::unique_ptr<BYTE[]> DecodeHdmvLPCM(unsigned& dst_size, SampleFormat& dst_sf,
 	if (!dst) {
 		return nullptr;
 	}
-
-	auto& remap = s_scmap_hdmv[channel_conf].ch;
 
 	if (bitdepth == 16) {
 		uint16_t* dst16 = (uint16_t*)dst.get();

@@ -56,18 +56,34 @@ bool CAC3Encoder::Init(int sample_rate, DWORD channel_layout)
 	StreamFinish();
 	int ret;
 
+	if (!m_pAVCodec) {
+		DLog(L"CAC3Encoder::Init() : AC-3 encoder not found");
+		return false;
+	}
+
 	m_pAVCtx = avcodec_alloc_context3(m_pAVCodec);
+	if (!m_pAVCtx) {
+		DLog(L"CAC3Encoder::Init() : avcodec_alloc_context3() failed");
+		StreamFinish();
+		return false;
+	}
 
 	m_pAVCtx->bit_rate    = 640000;
 	m_pAVCtx->sample_fmt  = AV_SAMPLE_FMT_FLTP;
 	m_pAVCtx->sample_rate = SelectSamplerate(sample_rate);
-	av_channel_layout_from_mask(&m_pAVCtx->ch_layout, channel_layout);
+	ret = av_channel_layout_from_mask(&m_pAVCtx->ch_layout, channel_layout);
+	if (ret < 0 || m_pAVCtx->ch_layout.nb_channels <= 0) {
+		DLog(L"CAC3Encoder::Init() : av_channel_layout_from_mask() failed");
+		StreamFinish();
+		return false;
+	}
 
 	avcodec_lock;
 	ret = avcodec_open2(m_pAVCtx, m_pAVCodec, nullptr);
 	avcodec_unlock;
 	if (ret < 0) {
 		DLog(L"CAC3Encoder::Init() : avcodec_open2() failed");
+		StreamFinish();
 		return false;
 	}
 
@@ -75,36 +91,52 @@ bool CAC3Encoder::Init(int sample_rate, DWORD channel_layout)
 	m_pPacket = av_packet_alloc();
 
 	if (!m_pFrame || !m_pPacket) {
-		DLog(L"CAC3Encoder::Init() : avcodec_alloc_frame() or av_packet_alloc() failed");
+		DLog(L"CAC3Encoder::Init() : av_frame_alloc() or av_packet_alloc() failed");
 		StreamFinish();
 		return false;
 	}
 
 	m_pFrame->nb_samples = m_pAVCtx->frame_size;
 	m_pFrame->format     = m_pAVCtx->sample_fmt;
-	av_channel_layout_copy(&m_pFrame->ch_layout, &m_pAVCtx->ch_layout);
+	ret = av_channel_layout_copy(&m_pFrame->ch_layout, &m_pAVCtx->ch_layout);
+	if (ret < 0) {
+		DLog(L"CAC3Encoder::Init() : av_channel_layout_copy() failed");
+		StreamFinish();
+		return false;
+	}
 
 	// the codec gives us the frame size, in samples,
 	// we calculate the size of the samples buffer in bytes
 	m_framesize  = m_pAVCtx->frame_size * m_pAVCtx->ch_layout.nb_channels * sizeof(float);
 	m_buffersize = av_samples_get_buffer_size(nullptr, m_pAVCtx->ch_layout.nb_channels, m_pAVCtx->frame_size, m_pAVCtx->sample_fmt, 0);
+	if (m_buffersize <= 0) {
+		DLog(L"CAC3Encoder::Init() : av_samples_get_buffer_size() failed");
+		StreamFinish();
+		return false;
+	}
 
 	m_pSamples = (float*)av_malloc(m_buffersize);
 	if (!m_pSamples) {
 		DLog(L"CAC3Encoder::Init() : av_malloc(%d) failed", m_buffersize);
+		StreamFinish();
 		return false;
 	}
 	/* setup the data pointers in the AVFrame */
 	ret = av_frame_get_buffer(m_pFrame, 0);
 	if (ret < 0) {
 		DLog(L"CAC3Encoder::Init() : av_frame_get_buffer() failed");
+		StreamFinish();
 		return false;
 	}
 	ret = avcodec_fill_audio_frame(m_pFrame, m_pAVCtx->ch_layout.nb_channels, m_pAVCtx->sample_fmt, (const uint8_t*)m_pSamples, m_buffersize, 0);
 	if (ret < 0) {
 		DLog(L"CAC3Encoder::Init() : avcodec_fill_audio_frame() failed");
+		StreamFinish();
 		return false;
 	}
+
+	m_sampleRate = m_pAVCtx->sample_rate;
+	m_channelLayout = channel_layout;
 
 	return true;
 }
@@ -186,6 +218,9 @@ void CAC3Encoder::StreamFinish()
 
 	av_freep(&m_pSamples);
 	m_buffersize = 0;
+	m_framesize = 0;
+	m_sampleRate = 0;
+	m_channelLayout = 0;
 }
 
 DWORD CAC3Encoder::SelectLayout(DWORD layout)

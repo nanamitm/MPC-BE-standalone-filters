@@ -36,6 +36,8 @@ private:
 	float*          m_pSamples = nullptr;
 	int             m_buffersize = 0;
 	int             m_framesize  = 0;
+	int             m_sampleRate = 0;
+	DWORD           m_channelLayout = 0;
 
 public:
 	CAC3Encoder();
@@ -48,6 +50,9 @@ public:
 
 	DWORD   SelectLayout(DWORD layout);
 	DWORD   SelectSamplerate(DWORD samplerate);
+
+	int     GetSampleRate() const { return m_sampleRate; }
+	DWORD   GetChannelLayout() const { return m_channelLayout; }
 
 	bool OK() const { return (m_pAVCtx != nullptr); }
 };
