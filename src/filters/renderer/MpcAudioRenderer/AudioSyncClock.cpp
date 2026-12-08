@@ -91,8 +91,9 @@ HRESULT CAudioSyncClock::GetAudioClockTime(REFERENCE_TIME* pAudioTime, REFERENCE
     CAutoLock lock(this);
 
 	if (m_pAudioClock) {
-		UINT64 audioFrequency, audioPosition, audioTime;
+		UINT64 audioFrequency = 0, audioPosition = 0, audioTime = 0;
 		if (SUCCEEDED(m_pAudioClock->GetFrequency(&audioFrequency))
+				&& audioFrequency > 0
 				&& SUCCEEDED(m_pAudioClock->GetPosition(&audioPosition, &audioTime))
 				&& audioPosition > m_audioStartPosition) {
 			const LONGLONG counterTime = GetPerfCounter();

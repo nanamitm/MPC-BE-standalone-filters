@@ -101,6 +101,7 @@ namespace AudioDevices
 			*devicesCount += count;
 		}
 
+		HRESULT hr = S_OK;
 		if (deviceList) {
 			IMMDevice* endpoint = nullptr;
 			IPropertyStore* pProps = nullptr;
@@ -125,14 +126,14 @@ namespace AudioDevices
 				}
 			}
 
-			if (!pMMDeviceEnumerator) {
-				deviceEnumerator->Release();
-			}
-
-			return deviceList->empty() ? E_FAIL : S_OK;
+			hr = deviceList->empty() ? E_FAIL : S_OK;
 		}
 
-		return S_OK;
+		if (!pMMDeviceEnumerator) {
+			deviceEnumerator->Release();
+		}
+
+		return hr;
 	}
 
 	HRESULT GetDefaultAudioDevice(IMMDeviceEnumerator *pMMDeviceEnumerator, device_t& device)

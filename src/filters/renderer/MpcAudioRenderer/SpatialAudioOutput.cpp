@@ -13,6 +13,7 @@ CSpatialAudioOutput::~CSpatialAudioOutput()
 
 HRESULT CSpatialAudioOutput::Open(IMMDevice* device, HANDLE event, IAudioClock** clock)
 {
+	if (!device || !clock) return E_POINTER;
 	*clock = nullptr;
 	HRESULT hr = device->Activate(__uuidof(ISpatialAudioClient), CLSCTX_ALL, nullptr, (void**)&m_client);
 	if (FAILED(hr)) return hr;
