@@ -2702,8 +2702,8 @@ HRESULT CMpcAudioRenderer::CreateRenderClient(WAVEFORMATEX *pWaveFormatEx, const
 				const DWORD dwMilliseconds = rtEstimateSlavingJitter / OneMillisecond;
 #if defined(DEBUG_OR_LOG) && DBGLOG_LEVEL
 				DLog(L"CMpcAudioRenderer::CreateRenderClient() - Sleep %u ms to minimize slaving jitter", dwMilliseconds);
-#endif
 				Sleep(dwMilliseconds);
+#endif
 			}
 			m_pSyncClock->Slave(m_pAudioClock, m_rtStartTime + m_rtCurrentRenderedTime);
 		}
