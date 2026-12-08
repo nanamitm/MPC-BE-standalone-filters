@@ -161,11 +161,26 @@ CAudioSwitcherFilter::~CAudioSwitcherFilter()
 
 HRESULT CAudioSwitcherFilter::CheckMediaType(const CMediaType* pmt)
 {
+	if (!pmt) {
+		return E_POINTER;
+	}
 	if (pmt->majortype==MEDIATYPE_Audio && pmt->subtype==MEDIASUBTYPE_MPC_22POINT2 && pmt->formattype==FORMAT_WaveFormatEx)
 		return MpcSpatial::ValidFormat(reinterpret_cast<const WAVEFORMATEX*>(pmt->pbFormat),pmt->cbFormat)?S_OK:VFW_E_TYPE_NOT_ACCEPTED;
 	if (pmt->majortype == MEDIATYPE_Audio && pmt->formattype == FORMAT_WaveFormatEx) {
-		const WORD wFormatTag = ((WAVEFORMATEX*)pmt->pbFormat)->wFormatTag;
-		const WORD bps        = ((WAVEFORMATEX*)pmt->pbFormat)->wBitsPerSample;
+		if (!pmt->pbFormat || pmt->cbFormat < sizeof(WAVEFORMATEX)) {
+			return VFW_E_TYPE_NOT_ACCEPTED;
+		}
+
+		const WAVEFORMATEX* wfe = (const WAVEFORMATEX*)pmt->pbFormat;
+		if (wfe->nChannels == 0 || wfe->nSamplesPerSec == 0) {
+			return VFW_E_TYPE_NOT_ACCEPTED;
+		}
+
+		const WORD wFormatTag = wfe->wFormatTag;
+		const WORD bps        = wfe->wBitsPerSample;
+		if (wFormatTag == WAVE_FORMAT_EXTENSIBLE && pmt->cbFormat < sizeof(WAVEFORMATEXTENSIBLE)) {
+			return VFW_E_TYPE_NOT_ACCEPTED;
+		}
 
 		if (pmt->subtype == MEDIASUBTYPE_PCM) {
 			switch (wFormatTag) {
@@ -173,7 +188,7 @@ HRESULT CAudioSwitcherFilter::CheckMediaType(const CMediaType* pmt)
 				case WAVE_FORMAT_DOLBY_AC3_SPDIF:
 					return S_OK;
 				case WAVE_FORMAT_EXTENSIBLE:
-					GUID& SubFormat = ((WAVEFORMATEXTENSIBLE*)pmt->pbFormat)->SubFormat;
+					const GUID& SubFormat = ((const WAVEFORMATEXTENSIBLE*)pmt->pbFormat)->SubFormat;
 					if (SubFormat == KSDATAFORMAT_SUBTYPE_PCM
 							|| SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
 							|| SubFormat == KSDATAFORMAT_SUBTYPE_IEC61937_DTS_HD
@@ -189,7 +204,7 @@ HRESULT CAudioSwitcherFilter::CheckMediaType(const CMediaType* pmt)
 			}
 		}
 		else if (pmt->subtype == MEDIASUBTYPE_WAVEFORMATEXTENSIBLE && wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-			GUID& SubFormat = ((WAVEFORMATEXTENSIBLE*)pmt->pbFormat)->SubFormat;
+			const GUID& SubFormat = ((const WAVEFORMATEXTENSIBLE*)pmt->pbFormat)->SubFormat;
 			if (SubFormat == KSDATAFORMAT_SUBTYPE_PCM || SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) {
 				return S_OK;
 			}
@@ -381,17 +396,30 @@ HRESULT CAudioSwitcherFilter::Transform(IMediaSample* pIn, IMediaSample* pOut)
 		case SAMPLE_FMT_FLT:
 			gain_float(m_dGainFactor, audio_allsamples, (float*)audio_data);
 			break;
+		case SAMPLE_FMT_DBL:
+			gain_double(m_dGainFactor, audio_allsamples, (double*)audio_data);
+			break;
 		}
 	}
 
 	if (bAFilters) {
 		hr = S_FALSE;
+		if (m_AudioFilter.IsInitialized()
+				&& (m_AudioFilterLayout != audio_layout || m_AudioFilterSamplerate != audio_samplerate)) {
+			m_AudioFilter.Flush();
+			m_AudioFilterLayout = 0;
+			m_AudioFilterSamplerate = 0;
+		}
 		if (!m_AudioFilter.IsInitialized()) {
 			hr = m_AudioFilter.Initialize(
 				SAMPLE_FMT_FLT, audio_layout, audio_samplerate,
 				SAMPLE_FMT_FLT, audio_layout, audio_samplerate,
 				true, m_afilters
 			);
+			if (SUCCEEDED(hr)) {
+				m_AudioFilterLayout = audio_layout;
+				m_AudioFilterSamplerate = audio_samplerate;
+			}
 		}
 		if (SUCCEEDED(hr)) {
 			if (audio_sampleformat != SAMPLE_FMT_FLT) {
@@ -408,6 +436,10 @@ HRESULT CAudioSwitcherFilter::Transform(IMediaSample* pIn, IMediaSample* pOut)
 				if (hr == E_PENDING) {
 					pOut->SetActualDataLength(0);
 					return S_OK;
+				}
+				if (FAILED(hr)) {
+					pOut->SetActualDataLength(0);
+					return hr;
 				}
 				audio_data = (BYTE*)m_buffer.Data();
 				audio_samples = audio_allsamples / audio_channels;
@@ -453,9 +485,12 @@ HRESULT CAudioSwitcherFilter::Transform(IMediaSample* pIn, IMediaSample* pOut)
 
 void CAudioSwitcherFilter::TransformMediaType(CMediaType& mt, const bool bForce16Bit/* = false*/)
 {
+	CAutoLock cAutoLock(&m_csTransform);
+
 	if (mt.subtype==MEDIASUBTYPE_MPC_22POINT2) return;
 	if (mt.majortype == MEDIATYPE_Audio
 			&& mt.formattype == FORMAT_WaveFormatEx
+			&& mt.pbFormat && mt.cbFormat >= sizeof(WAVEFORMATEX)
 			&& (mt.subtype == MEDIASUBTYPE_PCM || mt.subtype == MEDIASUBTYPE_IEEE_FLOAT || mt.subtype == MEDIASUBTYPE_WAVEFORMATEXTENSIBLE)) {
 
 		WAVEFORMATEX* wfe = (WAVEFORMATEX*)mt.pbFormat;
@@ -534,11 +569,13 @@ void CAudioSwitcherFilter::TransformMediaType(CMediaType& mt, const bool bForce1
 		if (samplerate > 192000) { // 192 kHz is limit for DirectSound
 			CLSID clsid = GUID_NULL;
 			CComPtr<IPin> pPinTo;
-			if (SUCCEEDED(GetOutputPin()->ConnectedTo(&pPinTo)) && pPinTo) {
+			if (auto* pOut = GetOutputPin(); pOut && SUCCEEDED(pOut->ConnectedTo(&pPinTo)) && pPinTo) {
 				clsid = GetCLSID(pPinTo);
-			};
+			}
 
-			if (clsid != CLSID_MpcAudioRenderer && clsid != CLSID_SanearAudioRenderer) {
+			if (clsid != CLSID_MpcAudioRenderer
+					&& clsid != GUIDFromCString(L"{54C37E17-BE59-4ADB-B338-D2F04BD2A0A5}")
+					&& clsid != CLSID_SanearAudioRenderer) {
 				while (samplerate > 96000) { // 96 kHz is optimal maximum for transformations
 					samplerate >>= 1; // usually it obtained 96 or 88.2 kHz
 				}
@@ -549,6 +586,9 @@ void CAudioSwitcherFilter::TransformMediaType(CMediaType& mt, const bool bForce1
 		if (channels <= 2 && (sampleformat == SAMPLE_FMT_U8 || sampleformat == SAMPLE_FMT_S16 || sampleformat == SAMPLE_FMT_FLT)) {
 			if (mt.cbFormat != sizeof(WAVEFORMATEX)) {
 				wfe = (WAVEFORMATEX*)mt.ReallocFormatBuffer(sizeof(WAVEFORMATEX));
+				if (!wfe) {
+					return;
+				}
 			}
 
 			wfe->wFormatTag      = (sampleformat == SAMPLE_FMT_FLT) ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
@@ -562,6 +602,9 @@ void CAudioSwitcherFilter::TransformMediaType(CMediaType& mt, const bool bForce1
 		else {
 			if (mt.cbFormat != sizeof(WAVEFORMATEXTENSIBLE)) {
 				wfex = (WAVEFORMATEXTENSIBLE*)mt.ReallocFormatBuffer(sizeof(WAVEFORMATEXTENSIBLE));
+				if (!wfex) {
+					return;
+				}
 			}
 
 			wfex->Format.wFormatTag           = WAVE_FORMAT_EXTENSIBLE;
@@ -586,6 +629,8 @@ HRESULT CAudioSwitcherFilter::DeliverNewSegment(REFERENCE_TIME tStart, REFERENCE
 	CAutoLock cAutoLock(&m_csTransform);
 
 	m_AudioFilter.Flush();
+	m_AudioFilterLayout = 0;
+	m_AudioFilterSamplerate = 0;
 
 	return __super::DeliverNewSegment(tStart, tStop, dRate);
 }
@@ -657,16 +702,17 @@ STDMETHODIMP CAudioSwitcherFilter::NonDelegatingQueryInterface(REFIID riid, void
 
 CComPtr<IMpcAudioRendererSpatial> CAudioSwitcherFilter::SpatialDestination()
 {
- CComPtr<IMpcAudioRendererSpatial> result;
- auto* output=GetOutputPin();
- if (output && output->IsConnected()) {
-  PIN_INFO info{};
-  if (SUCCEEDED(output->GetConnected()->QueryPinInfo(&info)) && info.pFilter) {
-   info.pFilter->QueryInterface(IID_PPV_ARGS(&result));
-   info.pFilter->Release();
-  }
- }
- return result;
+	CComPtr<IMpcAudioRendererSpatial> result;
+	auto* output = GetOutputPin();
+	CComPtr<IPin> pPinTo;
+	if (output && SUCCEEDED(output->ConnectedTo(&pPinTo)) && pPinTo) {
+		PIN_INFO info{};
+		if (SUCCEEDED(pPinTo->QueryPinInfo(&info)) && info.pFilter) {
+			info.pFilter->QueryInterface(IID_PPV_ARGS(&result));
+			info.pFilter->Release();
+		}
+	}
+	return result;
 }
 STDMETHODIMP CAudioSwitcherFilter::SetSpatialMode(INT mode)
 {
@@ -708,6 +754,8 @@ STDMETHODIMP CAudioSwitcherFilter::SetBassRedirect(bool bBassRedirect)
 
 STDMETHODIMP CAudioSwitcherFilter::SetLevels(double dCenterLevel_dB, double dSurroundLevel_dB)
 {
+	CAutoLock cAutoLock(&m_csTransform);
+
 	dCenterLevel_dB = std::clamp(dCenterLevel_dB, AUDIO_LEVEL_MIN, AUDIO_LEVEL_MAX);
 	m_dCenterLevel = decibel2factor(dCenterLevel_dB);
 
@@ -729,6 +777,8 @@ STDMETHODIMP CAudioSwitcherFilter::SetAudioGain(double dGain_dB)
 
 STDMETHODIMP CAudioSwitcherFilter::SetAutoVolumeControl(bool bAutoVolumeControl, bool bNormBoost, int iNormLevel, int iNormRealeaseTime)
 {
+	CAutoLock cAutoLock(&m_csTransform);
+
 	m_bAutoVolumeControl	= bAutoVolumeControl;
 	m_bNormBoost			= bNormBoost;
 	m_iNormLevel			= std::clamp(iNormLevel, 0, 100);
@@ -783,6 +833,8 @@ STDMETHODIMP CAudioSwitcherFilter::SetAudioFilter1(const char* str_filter)
 	CAutoLock cAutoLock(&m_csTransform);
 
 	m_AudioFilter.Flush();
+	m_AudioFilterLayout = 0;
+	m_AudioFilterSamplerate = 0;
 	m_afilters.clear();
 
 	if (!str_filter || str_filter[0] == 0) {
@@ -813,6 +865,8 @@ STDMETHODIMP CAudioSwitcherFilter::SetAudioFilter1(const char* str_filter)
 
 STDMETHODIMP_(int) CAudioSwitcherFilter::GetAudioFilterState()
 {
+	CAutoLock cAutoLock(&m_csTransform);
+
 	if (m_AudioFilter.IsInitialized()) {
 		return m_afilters.size();
 	} else {

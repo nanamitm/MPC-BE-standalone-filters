@@ -23,7 +23,7 @@
 #include <mutex>
 
 namespace Lock {
-	static std::mutex avcodec_mutex;
+	inline std::mutex avcodec_mutex;
 } // namespace Lock
 
 #define avcodec_lock   std::unique_lock<std::mutex> lock(Lock::avcodec_mutex)

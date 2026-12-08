@@ -60,6 +60,8 @@ class __declspec(uuid("A7D8300F-4619-40CA-BFF6-7032D52F6EE2"))
 	CAudioFilter m_AudioFilter;
 	std::list<std::pair<CStringA, CStringA>> m_afilters;
 	bool	m_bAudioFiltersDisableForStereo = false;
+	DWORD	m_AudioFilterLayout = 0;
+	unsigned m_AudioFilterSamplerate = 0;
 
 	CDitherInt16 m_DitherInt16;
 

@@ -79,6 +79,7 @@ BOOL CInternalPropertyPageWnd::Create(IPropertyPageSite* pPageSite, LPCRECT pRec
 		WORD height;
 		extern BOOL AFXAPI AfxGetPropSheetFont(CString& strFace, WORD& wSize, BOOL bWizard); // yay
 		if (!AfxGetPropSheetFont(face, height, FALSE)) {
+			DestroyWindow();
 			return FALSE;
 		}
 
@@ -88,6 +89,7 @@ BOOL CInternalPropertyPageWnd::Create(IPropertyPageSite* pPageSite, LPCRECT pRec
 		lf.lfWeight = FW_NORMAL;
 		lf.lfCharSet = DEFAULT_CHARSET;
 		if (!m_font.CreateFontIndirectW(&lf)) {
+			DestroyWindow();
 			return FALSE;
 		}
 
@@ -96,18 +98,21 @@ BOOL CInternalPropertyPageWnd::Create(IPropertyPageSite* pPageSite, LPCRECT pRec
 		if (!m_monospacefont.CreateFontIndirectW(&lf)) {
 			wcscpy_s(lf.lfFaceName, L"Courier New");
 			if (!m_monospacefont.CreateFontIndirectW(&lf)) {
+				DestroyWindow();
 				return FALSE;
 			}
 		}
 
 		HDC hDC = ::GetDC(nullptr);
-		HFONT hFontOld = (HFONT)SelectObject(hDC, m_font.m_hObject);
-		CSize size;
-		GetTextExtentPoint32W(hDC, L"x", 1, &size);
-		SelectObject(hDC, hFontOld);
-		::ReleaseDC(nullptr, hDC);
-
-		m_fontheight = size.cy;
+		if (hDC) {
+			HFONT hFontOld = (HFONT)SelectObject(hDC, m_font.m_hObject);
+			CSize size;
+			if (GetTextExtentPoint32W(hDC, L"x", 1, &size)) {
+				m_fontheight = size.cy;
+			}
+			SelectObject(hDC, hFontOld);
+			::ReleaseDC(nullptr, hDC);
+		}
 	}
 
 	SetFont(&m_font);
@@ -119,13 +124,18 @@ BOOL CInternalPropertyPageWnd::Create(IPropertyPageSite* pPageSite, LPCRECT pRec
 
 BOOL CInternalPropertyPageWnd::OnWndMsg(UINT message, WPARAM wParam, LPARAM lParam, LRESULT* pResult)
 {
-	if (message == WM_COMMAND || message == WM_HSCROLL || message == WM_VSCROLL) {
-		WORD notify = HIWORD(wParam);
+	if (message == WM_COMMAND) {
+		const WORD notify = HIWORD(wParam);
 		// check only notifications that change the state of a control, otherwise false positives are possible.
 		if (notify == BN_CLICKED
 				|| notify == CBN_SELCHANGE
 				|| notify == EN_CHANGE
 				|| notify == CLBN_CHKCHANGE) {
+			SetDirty(true);
+		}
+	} else if (message == WM_HSCROLL || message == WM_VSCROLL) {
+		const WORD scrollCode = LOWORD(wParam);
+		if (scrollCode != SB_ENDSCROLL) {
 			SetDirty(true);
 		}
 	}
@@ -308,12 +318,14 @@ STDMETHODIMP CInternalPropertyPage::SetObjects(ULONG cObjects, LPUNKNOWN* ppUnk)
 
 		m_pWnd = GetWindow();
 		if (!m_pWnd) {
+			m_pUnks.clear();
 			return E_OUTOFMEMORY;
 		}
 
 		if (!m_pWnd->OnConnect(m_pUnks)) {
 			delete m_pWnd;
 			m_pWnd = nullptr;
+			m_pUnks.clear();
 
 			return E_FAIL;
 		}
@@ -334,7 +346,7 @@ STDMETHODIMP CInternalPropertyPage::Show(UINT nCmdShow)
 
 	CAutoLock cAutoLock(this);
 
-	if (!m_pWnd) {
+	if (!m_pWnd || !m_pWnd->m_hWnd) {
 		return E_UNEXPECTED;
 	}
 
@@ -356,7 +368,7 @@ STDMETHODIMP CInternalPropertyPage::Move(LPCRECT pRect)
 
 	CheckPointer(pRect, E_POINTER);
 
-	if (!m_pWnd) {
+	if (!m_pWnd || !m_pWnd->m_hWnd) {
 		return E_UNEXPECTED;
 	}
 
