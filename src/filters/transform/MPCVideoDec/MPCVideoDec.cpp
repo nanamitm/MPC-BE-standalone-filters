@@ -3529,8 +3529,22 @@ HRESULT CMPCVideoDecFilter::CompleteConnect(PIN_DIRECTION direction, IPin* pRece
 					m_nDecoderMode = MODE_SOFTWARE;
 					DXVAState::ClearState();
 					m_hwType = HwType::DXVA2;
+
+					// The renderer cannot take D3D11 (e.g. the standard EVR has no
+					// ID3D11DecoderConfiguration). Try DXVA2 in this same connection
+					// instead of leaving m_hwType at DXVA2 with no DXVA2 decoder:
+					// InitDecoder() would then install the DXVA2 get_buffer callback,
+					// which fails for every frame while m_pDXVADecoder is null.
+					// Reinitialize first so FFmpeg uses the DXVA2 callbacks rather
+					// than the D3D11 ones; a DXVA2 failure below falls back to software.
+					DLog(L"CMPCVideoDecFilter::CompleteConnect() - D3D11 H/W decoding is not available, trying DXVA2");
+					if (FAILED(InitDecoder(&m_pCurrentMediaType))) {
+						m_hwType = HwType::None;
+					}
 				}
-			} else if (IsDXVASupported(m_hwType == HwType::DXVA2)) {
+			}
+
+			if (IsDXVASupported(m_hwType == HwType::DXVA2)) {
 				for (;;) {
 					hr = ConfigureDXVA2(pReceivePin);
 					if (FAILED(hr)) {
