@@ -3695,6 +3695,14 @@ HRESULT CMPCVideoDecFilter::EndFlush()
 		avcodec_flush_buffers(m_pAVCtx);
 	}
 
+	// No NewSegment may follow this flush (e.g. TVTest channel switches). Do the
+	// NewSegment reset, including the H.264/MPEG-2 decoder re-init, on the streaming
+	// thread when the next sample arrives. Without it the HW decoder keeps the previous
+	// stream's state and AMD drivers stall in SubmitDecoderBuffers (~45 ms per call).
+	if (m_bDecodingStart) {
+		m_bResetAfterFlush = true;
+	}
+
 	return hr;
 }
 
@@ -3704,6 +3712,17 @@ HRESULT CMPCVideoDecFilter::NewSegment(REFERENCE_TIME rtStart, REFERENCE_TIME rt
 
 	CAutoLock cAutoLock(&m_csReceive);
 
+	m_bResetAfterFlush = false;
+	HRESULT hr = ResetDecoderState(dRate);
+	if (FAILED(hr)) {
+		return hr;
+	}
+
+	return __super::NewSegment(rtStart, rtStop, dRate);
+}
+
+HRESULT CMPCVideoDecFilter::ResetDecoderState(double dRate)
+{
 	if (m_pAVCtx) {
 		avcodec_flush_buffers(m_pAVCtx);
 	}
@@ -3745,7 +3764,7 @@ HRESULT CMPCVideoDecFilter::NewSegment(REFERENCE_TIME rtStart, REFERENCE_TIME rt
 		}
 	}
 
-	return __super::NewSegment(rtStart, rtStop, dRate);
+	return S_OK;
 }
 
 HRESULT CMPCVideoDecFilter::EndOfStream()
@@ -4789,6 +4808,14 @@ HRESULT CMPCVideoDecFilter::Transform(IMediaSample* pIn)
 	if (m_bReinit) {
 		DLog(L"CMPCVideoDecFilter::Transform() - skip sample during initialization");
 		return S_OK;
+	}
+
+	if (m_bResetAfterFlush.exchange(false)) {
+		DLog(L"CMPCVideoDecFilter::Transform() - reset decoder after flush without NewSegment");
+		HRESULT hrReset = ResetDecoderState(m_dRate);
+		if (FAILED(hrReset)) {
+			return hrReset;
+		}
 	}
 
 	HRESULT			hr;

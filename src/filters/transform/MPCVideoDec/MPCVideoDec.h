@@ -31,6 +31,7 @@
 #include <IMediaSideData.h>
 #include <basestruct.h>
 #include <mpc_defines.h>
+#include <atomic>
 #include <d3d11.h>
 
 #include "./MSDKDecoder/MSDKDecoder.h"
@@ -312,6 +313,11 @@ public:
 	HRESULT			BeginFlush();
 	HRESULT			EndFlush();
 	HRESULT			NewSegment(REFERENCE_TIME rtStart, REFERENCE_TIME rtStop, double dRate);
+	// Resets the decoder the way NewSegment does. Some graphs (e.g. TVTest with the
+	// MS MPEG-2 demultiplexer) deliver BeginFlush/EndFlush on a channel switch without
+	// a following NewSegment, so EndFlush schedules this reset as well.
+	HRESULT			ResetDecoderState(double dRate);
+	std::atomic<bool>	m_bResetAfterFlush = false;
 	HRESULT			EndOfStream();
 
 	HRESULT			BreakConnect(PIN_DIRECTION dir);
