@@ -13,8 +13,11 @@ does not build the MPC-BE player itself, only these filters:
 - **AudioSwitcher-fork.ax** - the audio switcher with explicit 22.2ch forwarding.
 
 The retained filter sources are synchronized through upstream commit
-`df55485262e4364a15397f88064a945f5d11353a` (2026-12-06). This includes the
+`d14616e46a3c0f6508c95eb19145dd4dc6299b48` (2026-12-10). This includes the
 audio decoder's Opus packet-duration fix for FFmpeg's 48 kHz time base.
+Upstream's release-timer locking in the audio renderer (`b9029aeab`) is taken
+in a reworked form that does not wait for the timer callback while holding
+the render lock.
 Player-only sources and unused dependencies remain excluded. Bundled FFmpeg
 is based on upstream `df5548526` (`n9.2-dev-1543`), with this fork's AAC/LATM
 dual-mono changes retained.

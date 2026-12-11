@@ -310,6 +310,8 @@ CMpcAudioRenderer::CMpcAudioRenderer(LPUNKNOWN punk, HRESULT *phr)
 
 	m_BufferDuration = discard(m_BufferDuration, 50, { 0, 50, 100 });
 
+	UpdateMixerOptions();
+
 	if (phr) {
 		*phr = E_FAIL;
 	}
@@ -1171,7 +1173,7 @@ STDMETHODIMP CMpcAudioRenderer::CreatePage(const GUID& guid, IPropertyPage** ppP
 }
 
 // === IMpcAudioRendererFilter
-STDMETHODIMP CMpcAudioRenderer::Apply()
+STDMETHODIMP CMpcAudioRenderer::SaveSettings()
 {
 #ifdef REGISTER_FILTER
 	CRegKey key;
@@ -1491,7 +1493,13 @@ STDMETHODIMP_(BOOL) CMpcAudioRenderer::GetCrossFeed()
 STDMETHODIMP CMpcAudioRenderer::SetDummyChannels(BOOL bValue)
 {
 	CAutoLock cAutoLock(&m_csProps);
-	m_bDummyChannels = bValue;
+	if (m_bDummyChannels != bValue) {
+		m_bDummyChannels = bValue;
+
+		CAutoLock cResamplerLock(&m_csResampler);
+		UpdateMixerOptions();
+	}
+	
 	return S_OK;
 }
 
@@ -1674,8 +1682,6 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 
 	auto pInputBufferPointer = pMediaBuffer;
 
-	std::unique_ptr<BYTE[]> pChangedBuffer;
-
 	if (m_bUpdateBalanceMask) {
 		SetBalanceMask(static_cast<DWORD>(m_output_params.layout));
 		if (m_spatial) {
@@ -1712,7 +1718,8 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 
 			CAutoLock cResamplerLock(&m_csResampler);
 
-			m_Resampler.SetOptions(1.0, 1.0, m_is22Point2, !m_is22Point2 && !!m_bDummyChannels);
+			// m_is22Point2 follows the media type, so refresh it here (cheap if unchanged).
+			UpdateMixerOptions();
 			m_Resampler.UpdateInput(m_input_params.sf, m_input_params.layout, m_input_params.samplerate);
 			m_Resampler.UpdateOutput(m_output_params.sf, m_output_params.layout, m_output_params.samplerate);
 			out_samples = m_Resampler.CalcOutSamples(in_samples);
@@ -1721,8 +1728,8 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 			}
 
 			REFERENCE_TIME delay = m_Resampler.GetDelay();
-			pChangedBuffer.reset(DNew BYTE[out_samples * m_output_params.channels * get_bytes_per_sample(m_output_params.sf)]);
-			out_samples = m_Resampler.Mixing(pChangedBuffer.get(), out_samples, pMediaBuffer, in_samples);
+			m_TempBuffer.ExtendSize(out_samples * m_output_params.channels * get_bytes_per_sample(m_output_params.sf));
+			out_samples = m_Resampler.Mixing(m_TempBuffer.Data(), out_samples, pMediaBuffer, in_samples);
 			if (!out_samples) {
 				return E_INVALIDARG;
 			}
@@ -1739,23 +1746,23 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 #endif
 
 			lSize = out_samples * m_output_params.channels * get_bytes_per_sample(m_output_params.sf);
-			pChangedBuffer.reset(DNew BYTE[lSize]);
+			m_TempBuffer.ExtendSize(lSize);
 
 			HRESULT hr = E_INVALIDARG;
 			switch (m_output_params.sf) {
 				case SAMPLE_FMT_S16:
 					m_DitherInt16.UpdateInput(m_input_params.sf, m_output_params.channels);
-					m_DitherInt16.Process(reinterpret_cast<int16_t*>(pChangedBuffer.get()), pMediaBuffer, out_samples);
+					m_DitherInt16.Process(reinterpret_cast<int16_t*>(m_TempBuffer.Data()), pMediaBuffer, out_samples);
 					hr = S_OK;
 					break;
 				case SAMPLE_FMT_S24:
-					hr = convert_to_int24(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, pChangedBuffer.get());
+					hr = convert_to_int24(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, m_TempBuffer.Data());
 					break;
 				case SAMPLE_FMT_S32:
-					hr = convert_to_int32(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, reinterpret_cast<int32_t*>(pChangedBuffer.get()));
+					hr = convert_to_int32(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, reinterpret_cast<int32_t*>(m_TempBuffer.Data()));
 					break;
 				case SAMPLE_FMT_FLT:
-					hr = convert_to_float(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, reinterpret_cast<float*>(pChangedBuffer.get()));
+					hr = convert_to_float(m_input_params.sf, m_output_params.channels, out_samples, pMediaBuffer, reinterpret_cast<float*>(m_TempBuffer.Data()));
 					break;
 			}
 
@@ -1764,7 +1771,7 @@ HRESULT CMpcAudioRenderer::Transform(IMediaSample *pMediaSample)
 			}
 		}
 
-		pInputBufferPointer	= pChangedBuffer.get();
+		pInputBufferPointer	= m_TempBuffer.Data();
 	}
 
 	{
@@ -3499,16 +3506,16 @@ void CMpcAudioRenderer::WaitFinish()
 			if (bytesPerFrame == 0) {
 				break;
 			}
-			BYTE* buff = DNew BYTE[size_t(out_samples) * bytesPerFrame];
+			m_TempBuffer.ExtendSize(size_t(out_samples) * bytesPerFrame);
 			{
 				CAutoLock cResamplerLock(&m_csResampler);
-				out_samples = m_Resampler.Receive(buff, out_samples);
+				out_samples = m_Resampler.Receive(m_TempBuffer.Data(), out_samples);
 			}
 			if (out_samples > 0) {
 				std::unique_ptr<CPacket> p(DNew CPacket());
 				p->rtStart = rtStart;
 				p->rtStop  = rtStart + SamplesToTime(out_samples, m_pWaveFormatExOutput);
-				p->SetData(buff, size_t(out_samples) * bytesPerFrame);
+				p->SetData(m_TempBuffer.Data(), size_t(out_samples) * bytesPerFrame);
 
 				rtStart = p->rtStop;
 
@@ -3527,8 +3534,6 @@ void CMpcAudioRenderer::WaitFinish()
 					PushToQueue(p);
 				}
 			}
-
-			delete [] buff;
 
 			if (out_samples <= 0) {
 				break;
@@ -3574,6 +3579,8 @@ static VOID CALLBACK TimerCallbackFunc(PVOID lpParameter, BOOLEAN TimerOrWaitFir
 
 void CMpcAudioRenderer::StartReleaseTimer()
 {
+	CAutoLock cRenderLock(&m_csRender);
+
 	if (m_bReleaseDeviceIdle && !m_bPauseKeepActive && !m_hReleaseTimerHandle) {
 		std::ignore = CreateTimerQueueTimer(&m_hReleaseTimerHandle,
 											nullptr,
@@ -3587,9 +3594,17 @@ void CMpcAudioRenderer::StartReleaseTimer()
 
 void CMpcAudioRenderer::EndReleaseTimer()
 {
-	if (m_hReleaseTimerHandle) {
-		std::ignore = DeleteTimerQueueTimer(nullptr, m_hReleaseTimerHandle, INVALID_HANDLE_VALUE);
-		m_hReleaseTimerHandle = nullptr;
+	// Take the handle under m_csRender, but wait for a running callback outside it:
+	// the callback (ReleaseDevice) takes m_csRender itself, so waiting while holding
+	// the lock would deadlock. Whoever takes the handle first is the only one to delete it.
+	HANDLE hTimer = nullptr;
+	{
+		CAutoLock cRenderLock(&m_csRender);
+		hTimer = std::exchange(m_hReleaseTimerHandle, nullptr);
+	}
+
+	if (hTimer) {
+		std::ignore = DeleteTimerQueueTimer(nullptr, hTimer, INVALID_HANDLE_VALUE);
 	}
 }
 
@@ -3615,8 +3630,17 @@ void CMpcAudioRenderer::ReleaseDevice()
 		m_pAudioClient->Stop();
 	}
 
-	std::ignore = DeleteTimerQueueTimer(nullptr, m_hReleaseTimerHandle, nullptr);
-	m_hReleaseTimerHandle = nullptr;
+	// EndReleaseTimer may already have taken the handle; then it owns the deletion.
+	if (HANDLE hTimer = std::exchange(m_hReleaseTimerHandle, nullptr)) {
+		std::ignore = DeleteTimerQueueTimer(nullptr, hTimer, nullptr);
+	}
+}
+
+void CMpcAudioRenderer::UpdateMixerOptions()
+{
+	// The caller holds m_csResampler (or is the constructor).
+	// 22.2ch input keeps its normalized matrix and never gets dummy channels.
+	m_Resampler.SetOptions(1.0, 1.0, m_is22Point2, !m_is22Point2 && !!m_bDummyChannels);
 }
 
 void CMpcAudioRenderer::ApplyVolumeBalance(BYTE* pData, UINT32 size)

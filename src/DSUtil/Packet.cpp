@@ -106,8 +106,7 @@ void CPacket::SetData(const CPacket& packet)
 
 void CPacket::SetData(const void* ptr, const size_t size)
 {
-	resize(size);
-	memcpy(data(), ptr, size);
+	assign((BYTE*)ptr, (BYTE*)ptr + size);
 }
 
 void CPacket::AppendData(const CPacket& packet)
@@ -117,9 +116,7 @@ void CPacket::AppendData(const CPacket& packet)
 
 void CPacket::AppendData(const void* ptr, const size_t size)
 {
-	const size_t oldsize = this->size();
-	resize(oldsize + size);
-	memcpy(data() + oldsize, ptr, size);
+	insert(cend(), (BYTE*)ptr, (BYTE*)ptr + size);
 }
 
 void CPacket::RemoveHead(const size_t size)
