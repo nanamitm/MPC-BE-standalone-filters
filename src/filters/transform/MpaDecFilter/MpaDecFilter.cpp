@@ -2829,7 +2829,7 @@ STDMETHODIMP_(CString) CMpaDecFilter::GetInformation(MPCAInfo index)
 	CString infostr;
 
 	if (index == AINFO_MPCVersion) {
-		infostr.SetString(MPC_VERSION_WSTR);
+		infostr.SetString(MpcVersionWithRevision());
 
 		return infostr;
 	}

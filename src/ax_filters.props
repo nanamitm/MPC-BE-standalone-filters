@@ -62,6 +62,11 @@
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(SolutionDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
+    <PreBuildEvent>
+      <!-- Keep the git hash shown on the property pages current for IDE and msbuild builds too. -->
+      <Command>call "$(SolutionDir)update_revision.cmd"</Command>
+      <Message>Updating revision.h</Message>
+    </PreBuildEvent>
   </ItemDefinitionGroup>
 
  </Project>

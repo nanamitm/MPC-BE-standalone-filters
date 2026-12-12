@@ -5595,7 +5595,7 @@ STDMETHODIMP_(CString) CMPCVideoDecFilter::GetInformation(MPCInfo index)
 
 	switch (index) {
 		case INFO_MPCVersion:
-			infostr.SetString(MPC_VERSION_WSTR);
+			infostr.SetString(MpcVersionWithRevision());
 			break;
 		case INFO_InputFormat:
 			if (m_pAVCtx) {
