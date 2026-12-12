@@ -413,18 +413,17 @@ HRESULT CMpaDecFilter::EndOfStream()
 {
 	CAutoLock cAutoLock(&m_csReceive);
 
+	HRESULT hr = S_OK;
 	enum AVCodecID nCodecId = m_FFAudioDec.GetCodecId();
 	if (nCodecId != AV_CODEC_ID_NONE) {
-		HRESULT hr = S_OK;
 		if (!ProcessBitstream(nCodecId, hr, TRUE)) {
 			hr = ProcessFFmpeg(nCodecId, TRUE);
 		}
-		if (hr != S_OK) {
-			return hr;
-		}
 	}
 
-	return __super::EndOfStream();
+	// Always forward EOS so downstream can complete, even if draining failed.
+	const HRESULT eos = __super::EndOfStream();
+	return FAILED(hr) ? hr : eos;
 }
 
 HRESULT CMpaDecFilter::BeginFlush()
