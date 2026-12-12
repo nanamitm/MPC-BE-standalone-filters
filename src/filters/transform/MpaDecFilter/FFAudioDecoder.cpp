@@ -656,6 +656,7 @@ HRESULT CFFAudioDecoder::ReceiveData(std::vector<BYTE>& BuffOut, size_t& outputS
 
 		outputSize = 0;
 		m_spatialFrame = false;
+		m_rawFrame = {};
 
 		const size_t nSamples = m_pFrame->nb_samples;
 		if (nSamples) {
@@ -713,17 +714,20 @@ HRESULT CFFAudioDecoder::ReceiveData(std::vector<BYTE>& BuffOut, size_t& outputS
 				}
 			}
 			else {
-				samplefmt = (SampleFormat)m_pAVCtx->sample_fmt;
-
-				const WORD nChannels = m_pAVCtx->ch_layout.nb_channels;
-				const size_t monosize = nSamples * av_get_bytes_per_sample(m_pAVCtx->sample_fmt);
+				const auto& layout = m_pFrame->ch_layout;
+				const auto format = static_cast<AVSampleFormat>(m_pFrame->format);
+				const WORD nChannels = static_cast<WORD>(layout.nb_channels);
+				const size_t monosize = nSamples * av_get_bytes_per_sample(format);
+				samplefmt = static_cast<SampleFormat>(format);
+				m_rawFrame = {nChannels, static_cast<DWORD>(m_pFrame->sample_rate),
+					layout.order == AV_CHANNEL_ORDER_NATIVE ? layout.u.mask : 0, samplefmt};
 
 				outputSize = monosize * nChannels;
 				if (outputSize > BuffOut.size()) {
 					BuffOut.resize(outputSize);
 				}
 
-				if (av_sample_fmt_is_planar(m_pAVCtx->sample_fmt)) {
+				if (av_sample_fmt_is_planar(format)) {
 					BYTE* pOut = BuffOut.data();
 					for (int ch = 0; ch < nChannels; ++ch) {
 						memcpy(pOut, m_pFrame->extended_data[ch], monosize);
@@ -747,6 +751,7 @@ void CFFAudioDecoder::FlushBuffers()
 	m_spatialConverter.Reset();
 	m_Mixer.FlushBuffers();
 	m_spatialFrame=false;
+	m_rawFrame = {};
 	if (m_pParser) {
 		av_parser_close(m_pParser);
 		m_pParser = av_parser_init(GetCodecId());
@@ -761,6 +766,7 @@ void CFFAudioDecoder::FlushBuffers()
 void CFFAudioDecoder::StreamFinish()
 {
 	m_spatialFrame=false;
+	m_rawFrame = {};
 	m_spatialConverter.Reset();
 	m_pAVCodec = nullptr;
 
@@ -976,24 +982,28 @@ const char* CFFAudioDecoder::GetCodecName()
 
 SampleFormat CFFAudioDecoder::GetSampleFmt()
 {
+	if (m_rawFrame.channels) return m_rawFrame.format;
 	if (m_spatialFrame) return SAMPLE_FMT_FLT;
 	return m_bNeedMix ? SAMPLE_FMT_FLT : (SampleFormat)m_pAVCtx->sample_fmt;
 }
 
 DWORD CFFAudioDecoder::GetSampleRate()
 {
+	if (m_rawFrame.channels) return m_rawFrame.rate;
 	if (m_spatialFrame) return 48000;
 	return m_bNeedMix ? (DWORD)m_MixerSamplerate : (DWORD)m_pAVCtx->sample_rate;
 }
 
 WORD CFFAudioDecoder::GetChannels()
 {
+	if (m_rawFrame.channels) return m_rawFrame.channels;
 	if (m_spatialFrame) return 24;
 	return m_bNeedMix ? (WORD)m_MixerChannels : (WORD)m_pAVCtx->ch_layout.nb_channels;
 }
 
 DWORD CFFAudioDecoder::GetChannelMask()
 {
+	if (m_rawFrame.channels) return get_lav_channel_layout(m_rawFrame.layout);
 	if (m_spatialFrame) return 0;
 	return get_lav_channel_layout(m_bNeedMix ? m_MixerChannelLayout : m_pAVCtx->ch_layout.u.mask);
 }
