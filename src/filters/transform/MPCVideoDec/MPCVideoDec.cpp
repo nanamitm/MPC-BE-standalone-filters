@@ -1888,6 +1888,11 @@ void CMPCVideoDecFilter::Cleanup()
 
 	CleanupFFmpeg();
 
+	// ParseInternal may still be reading the current sample when DecodeInternal
+	// reopens FFmpeg for software fallback. Keep the input until disconnection.
+	av_freep(&m_pFFBuffer);
+	m_nFFBufferSize = 0;
+
 	m_pMSDKDecoder.reset();
 	m_pDXVADecoder.reset();
 	m_VideoOutputFormats.clear();
@@ -1939,9 +1944,6 @@ void CMPCVideoDecFilter::CleanupFFmpeg()
 	av_packet_free(&m_pPacket);
 
 	m_FormatConverter.Cleanup();
-
-	av_freep(&m_pFFBuffer);
-	m_nFFBufferSize = 0;
 }
 
 // ============================================================
@@ -3723,7 +3725,7 @@ HRESULT CMPCVideoDecFilter::NewSegment(REFERENCE_TIME rtStart, REFERENCE_TIME rt
 
 HRESULT CMPCVideoDecFilter::ResetDecoderState(double dRate)
 {
-	if (m_pAVCtx) {
+	if (m_pAVCtx && avcodec_is_open(m_pAVCtx)) {
 		avcodec_flush_buffers(m_pAVCtx);
 	}
 
@@ -3753,7 +3755,10 @@ HRESULT CMPCVideoDecFilter::ResetDecoderState(double dRate)
 
 	if (m_bDecodingStart && m_pAVCtx) {
 		if (m_CodecId == AV_CODEC_ID_H264 || m_CodecId == AV_CODEC_ID_MPEG2VIDEO) {
-			InitDecoder(&m_pCurrentMediaType);
+			const HRESULT hr = InitDecoder(&m_pCurrentMediaType);
+			if (FAILED(hr)) {
+				return hr;
+			}
 		}
 
 		if (UseDXVA2() && m_CodecId == AV_CODEC_ID_H264 && m_nPCIVendor == PCIV_ATI) {
@@ -4063,6 +4068,15 @@ HRESULT CMPCVideoDecFilter::FillAVPacket(const BYTE* buffer, int buflen)
 
 HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtStartIn, REFERENCE_TIME rtStopIn, BOOL bPreroll/* = FALSE*/)
 {
+	const auto reopenSoftwareDecoder = [this]() -> HRESULT {
+		const HRESULT hr = InitDecoder(&m_pCurrentMediaType);
+		if (FAILED(hr)) {
+			return hr;
+		}
+		ChangeOutputMediaFormat(2);
+		return S_FALSE; // The failed packet was not decoded.
+	};
+
 	if (avpkt) {
 		if (m_bWaitingForKeyFrame) {
 			if (m_CodecId == AV_CODEC_ID_MPEG2VIDEO) {
@@ -4107,23 +4121,20 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 			m_hwType = HwType::None;
 			DXVAState::ClearState();
 
-			InitDecoder(&m_pCurrentMediaType);
-			ChangeOutputMediaFormat(2);
+			return reopenSoftwareDecoder();
 		} else if (UseD3D11() && (!m_bDXVACompatible || m_bFailD3D11Decode)) {
 			m_nDecoderMode = MODE_SOFTWARE;
 			m_hwType = HwType::None;
 			DXVAState::ClearState();
 
-			InitDecoder(&m_pCurrentMediaType);
-			ChangeOutputMediaFormat(2);
+			return reopenSoftwareDecoder();
 		} else if ((m_hwType == HwType::D3D11CopyBack || m_hwType == HwType::D3D12CopyBack || m_hwType == HwType::NVDEC)
 				   && !m_bDecoderAcceptFormat) {
 			m_FormatConverter.Clear();
 			DXVAState::ClearState();
 			m_HWPixFmt = AV_PIX_FMT_NONE;
 			m_hwType = HwType::None;
-			InitDecoder(&m_pCurrentMediaType);
-			ChangeOutputMediaFormat(2);
+			return reopenSoftwareDecoder();
 		}
 
 		return S_FALSE;
@@ -4161,10 +4172,7 @@ HRESULT CMPCVideoDecFilter::DecodeInternal(AVPacket *avpkt, REFERENCE_TIME rtSta
 				DXVAState::ClearState();
 				m_HWPixFmt = AV_PIX_FMT_NONE;
 				m_hwType = HwType::None;
-				InitDecoder(&m_pCurrentMediaType);
-				ChangeOutputMediaFormat(2);
-
-				return S_FALSE;
+				return reopenSoftwareDecoder();
 			}
 
 			if (ret < 0) {
@@ -4512,6 +4520,10 @@ HRESULT CMPCVideoDecFilter::ParseInternal(const BYTE *buffer, int buflen, REFERE
 	}
 
 	while (buflen > 0 || bFlush) {
+		// A fallback can replace the parser between packets in one sample.
+		if (!m_pParser) {
+			return E_FAIL;
+		}
 		REFERENCE_TIME rtStart = rtStartIn, rtStop = rtStopIn;
 
 		BYTE *pOutBuffer = nullptr;
@@ -4572,6 +4584,9 @@ HRESULT CMPCVideoDecFilter::ParseInternal(const BYTE *buffer, int buflen, REFERE
 
 HRESULT CMPCVideoDecFilter::Decode(const BYTE *buffer, int buflen, REFERENCE_TIME rtStartIn, REFERENCE_TIME rtStopIn, BOOL bSyncPoint/* = FALSE*/, BOOL bPreroll/* = FALSE*/)
 {
+	if (!m_pAVCtx || !avcodec_is_open(m_pAVCtx)) {
+		return VFW_E_WRONG_STATE;
+	}
 	HRESULT hr = S_OK;
 
 	if (m_bReorderBFrame) {
