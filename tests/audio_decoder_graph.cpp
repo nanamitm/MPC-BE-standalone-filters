@@ -66,8 +66,27 @@ class Capture : public CBaseRenderer, public IMpcAudioRendererSpatial {
 public:
 	bool spatial;
 	bool reject=false;
+	unsigned endOfStreams=0;
 	HRESULT Receive(IMediaSample* sample) override {
 		return reject ? E_ABORT : CBaseRenderer::Receive(sample);
+	}
+	// Count EOS at the pin: after a rejected sample the base renderer is in a
+	// runtime-error state and refuses EOS before CBaseRenderer::EndOfStream.
+	class CountingPin final : public CRendererInputPin {
+		unsigned& m_count;
+	public:
+		CountingPin(CBaseRenderer* renderer,HRESULT* hr,unsigned& count)
+			: CRendererInputPin(renderer,hr,L"In"),m_count(count) {}
+		STDMETHODIMP EndOfStream() override { ++m_count; return CRendererInputPin::EndOfStream(); }
+	};
+	CBasePin* GetPin(int n) override {
+		CAutoLock lock(&m_ObjectCreationLock);
+		if (n==0 && !m_pInputPin) {
+			HRESULT hr=S_OK;
+			m_pInputPin=new CountingPin(this,&hr,endOfStreams);
+			if (FAILED(hr)) { delete m_pInputPin; m_pInputPin=nullptr; return nullptr; }
+		}
+		return CBaseRenderer::GetPin(n);
 	}
 	HANDLE blockEntered=nullptr,blockRelease=nullptr;
 	unsigned samples=0;
@@ -252,6 +271,8 @@ int wmain(int argc,wchar_t** argv)
 		const HRESULT result=drain ? in->EndOfStream() : source->Send(inputFrame,4);
 		printf("Delivery config=%u result=%08lx\n",config,result);
 		REQUIRE(result==E_ABORT);
+		// A failed drain must still let the renderer complete the stream.
+		if (drain) REQUIRE(sink->endOfStreams==1);
 		CHECK(control->Stop());
 		return 0;
 	}
