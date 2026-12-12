@@ -417,7 +417,10 @@ HRESULT CMpaDecFilter::EndOfStream()
 	if (nCodecId != AV_CODEC_ID_NONE) {
 		HRESULT hr = S_OK;
 		if (!ProcessBitstream(nCodecId, hr, TRUE)) {
-			ProcessFFmpeg(nCodecId, TRUE);
+			hr = ProcessFFmpeg(nCodecId, TRUE);
+		}
+		if (hr != S_OK) {
+			return hr;
 		}
 	}
 
@@ -826,22 +829,26 @@ HRESULT CMpaDecFilter::ProcessFFmpeg(enum AVCodecID nCodecId, BOOL bEOF/* = FALS
 
 	m_FFAudioDec.SetDRC(GetDynamicRangeControl());
 
-	if (bEOF) {
-		hr = m_FFAudioDec.SendData(nullptr, 0);
-		if (hr == S_OK) {
-			SampleFormat samplefmt = SAMPLE_FMT_NONE;
-
-			REFERENCE_TIME rtStart = INVALID_TIME;
-			size_t decodedSize = 0;
-			while (S_OK == (hr = m_FFAudioDec.ReceiveData(m_FFAudioDecodedBuffer, decodedSize, samplefmt, rtStart))) {
-				if (decodedSize) {
-					hr = Deliver(m_FFAudioDecodedBuffer.data(), decodedSize, rtStart, samplefmt,
-								 m_FFAudioDec.GetSampleRate(), m_FFAudioDec.GetChannels(), m_FFAudioDec.GetChannelMask(), m_FFAudioDec.IsSpatialFrame());
+	// ReceiveData also signals that the decoder needs more input. Keep that
+	// separate from a downstream rejection, which must stop delivery.
+	const auto deliverFrames = [this]() -> HRESULT {
+		SampleFormat samplefmt = SAMPLE_FMT_NONE;
+		REFERENCE_TIME rtStart = INVALID_TIME;
+		size_t decodedSize = 0;
+		while (m_FFAudioDec.ReceiveData(m_FFAudioDecodedBuffer, decodedSize, samplefmt, rtStart) == S_OK) {
+			if (decodedSize) {
+				const HRESULT delivery = Deliver(m_FFAudioDecodedBuffer.data(), decodedSize, rtStart, samplefmt,
+					m_FFAudioDec.GetSampleRate(), m_FFAudioDec.GetChannels(), m_FFAudioDec.GetChannelMask(), m_FFAudioDec.IsSpatialFrame());
+				if (delivery != S_OK) {
+					return delivery;
 				}
 			}
 		}
-
 		return S_OK;
+	};
+
+	if (bEOF) {
+		return m_FFAudioDec.SendData(nullptr, 0) == S_OK ? deliverFrames() : S_OK;
 	}
 
 	BYTE* const base = m_buff.Data();
@@ -874,15 +881,11 @@ HRESULT CMpaDecFilter::ProcessFFmpeg(enum AVCodecID nCodecId, BOOL bEOF/* = FALS
 
 		hr = m_FFAudioDec.SendData(p, int(end - p), &out_size);
 		if (S_OK == hr) {
-			SampleFormat samplefmt = SAMPLE_FMT_NONE;
-
-			REFERENCE_TIME rtStart = INVALID_TIME;
-			size_t decodedSize = 0;
-			while (S_OK == (hr = m_FFAudioDec.ReceiveData(m_FFAudioDecodedBuffer, decodedSize, samplefmt, rtStart))) {
-				if (decodedSize) {
-					hr = Deliver(m_FFAudioDecodedBuffer.data(), decodedSize, rtStart, samplefmt,
-								 m_FFAudioDec.GetSampleRate(), m_FFAudioDec.GetChannels(), m_FFAudioDec.GetChannelMask(), m_FFAudioDec.IsSpatialFrame());
-				}
+			hr = deliverFrames();
+			if (hr != S_OK) {
+				// Do not replay already submitted packets on resume.
+				m_buff.Clear();
+				return hr;
 			}
 		} else {
 			m_bResync = TRUE;

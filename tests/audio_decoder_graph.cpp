@@ -65,6 +65,10 @@ public:
 class Capture : public CBaseRenderer, public IMpcAudioRendererSpatial {
 public:
 	bool spatial;
+	bool reject=false;
+	HRESULT Receive(IMediaSample* sample) override {
+		return reject ? E_ABORT : CBaseRenderer::Receive(sample);
+	}
 	HANDLE blockEntered=nullptr,blockRelease=nullptr;
 	unsigned samples=0;
 	REFERENCE_TIME start=0,stop=0;
@@ -240,6 +244,17 @@ int wmain(int argc,wchar_t** argv)
 	}
 	CComQIPtr<IMediaFilter> media(graph);CHECK(media->SetSyncSource(nullptr));
 	CComQIPtr<IMediaControl> control(graph);CHECK(control->Run());
+	if (config==94 || config==95) {
+		const bool drain=config==94;
+		auto inputFrame=MakeSilentLatm(2,drain ? 6 : 3,drain);
+		for(unsigned i=0;i<4;++i) CHECK(source->Send(inputFrame,i,drain ? 2048 : 1024));
+		sink->reject=true;
+		const HRESULT result=drain ? in->EndOfStream() : source->Send(inputFrame,4);
+		printf("Delivery config=%u result=%08lx\n",config,result);
+		REQUIRE(result==E_ABORT);
+		CHECK(control->Stop());
+		return 0;
+	}
 	const bool sbr=config==96;
 	auto frame=sbr ? MakeSilentLatm(2,6,true) : MakeSilentLatm(config);
 	if(config==24) {
