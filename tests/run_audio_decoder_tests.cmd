@@ -22,6 +22,10 @@ for %%C in (1 2 6 13) do for %%S in (0 1) do (
 if errorlevel 1 exit /b 1
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 24 1 0 "%AUDIO_TEST_LIBS%\AudioSwitcher-fork.ax"
 if errorlevel 1 exit /b 1
+for %%C in (94 95) do (
+  "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" %%C 0
+  if errorlevel 1 exit /b 1
+)
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 96 0
 if errorlevel 1 exit /b 1
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 97 0
