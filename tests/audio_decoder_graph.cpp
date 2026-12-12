@@ -40,13 +40,13 @@ public:
 		props->cBuffers=4; props->cbBuffer=65536; props->cbAlign=1; props->cbPrefix=0;
 		ALLOCATOR_PROPERTIES actual{}; return allocator->SetProperties(props,&actual);
 	}
-	HRESULT Send(const std::vector<uint8_t>& bytes, unsigned index) {
+	HRESULT Send(const std::vector<uint8_t>& bytes, unsigned index, unsigned duration) {
 		CComPtr<IMediaSample> sample;
 		HRESULT hr=GetDeliveryBuffer(&sample,nullptr,nullptr,0); if(FAILED(hr))return hr;
 		BYTE* data=nullptr; if(FAILED(hr=sample->GetPointer(&data)))return hr;
 		if(bytes.size()>static_cast<size_t>(sample->GetSize()))return E_INVALIDARG;
 		memcpy(data,bytes.data(),bytes.size()); sample->SetActualDataLength(static_cast<long>(bytes.size()));
-		REFERENCE_TIME start=index*1024LL*10000000/48000, end=(index+1)*1024LL*10000000/48000;
+		REFERENCE_TIME start=index*10000000LL*duration/48000, end=(index+1)*10000000LL*duration/48000;
 		sample->SetTime(&start,&end); sample->SetSyncPoint(TRUE); sample->SetDiscontinuity(index==0);
 		return Deliver(sample);
 	}
@@ -60,7 +60,7 @@ public:
 	}
 	int GetPinCount() override{return 1;}
 	CBasePin* GetPin(int index) override{return index==0?m_pin.get():nullptr;}
-	HRESULT Send(const std::vector<uint8_t>& data,unsigned index){return m_pin->Send(data,index);}
+	HRESULT Send(const std::vector<uint8_t>& data,unsigned index,unsigned duration=1024){return m_pin->Send(data,index,duration);}
 };
 class Capture : public CBaseRenderer, public IMpcAudioRendererSpatial {
 public:
@@ -240,21 +240,34 @@ int wmain(int argc,wchar_t** argv)
 	}
 	CComQIPtr<IMediaFilter> media(graph);CHECK(media->SetSyncSource(nullptr));
 	CComQIPtr<IMediaControl> control(graph);CHECK(control->Run());
-	auto frame=MakeSilentLatm(config);
+	const bool sbr=config==96;
+	auto frame=sbr ? MakeSilentLatm(2,6,true) : MakeSilentLatm(config);
 	if(config==24) {
 		std::vector<float> pcm(256*24);
 		for(size_t i=0;i<pcm.size();++i)pcm[i]=float(int(i%127)-63)/128;
 		frame.assign(reinterpret_cast<uint8_t*>(pcm.data()),reinterpret_cast<uint8_t*>(pcm.data()+pcm.size()));
 	}
+	if (sbr) {
+		// Discard a pending unit before starting the new segment.
+		CHECK(source->Send(frame,0,2048));
+		CHECK(in->BeginFlush());
+		CHECK(in->EndFlush());
+		CHECK(in->NewSegment(0,10000000,1.0));
+		sink->samples=0;
+	}
 	double mainEnergy=0,subEnergy=0;
 	for(unsigned i=0;i<(config>=97?24u:12u);i++) {
+		if (config==6) {
+			// Change the LATM AudioSpecificConfig in-band without reconnecting.
+			frame=MakeSilentLatm(i>=4 && i<8 ? 6 : 2);
+		}
 		if (transitions) sink->spatial = i<4 || i>=8;
 		if(config>=97) {
 			const unsigned mode=(i/4)%3;
 			CHECK(selection->Enable(mode,AMSTREAMSELECTENABLE_ENABLE));
 			frame=MakeDualMonoAAC(i>=12,config==98,config==97);
 		}
-		CHECK(source->Send(frame,i));
+		CHECK(source->Send(frame,i,sbr ? 2048 : 1024));
 		if(config>=97 && i%4==3) {
 			REQUIRE(sink->last.size()==1024*2*sizeof(int16_t));
 			const auto* pcm=reinterpret_cast<const int16_t*>(sink->last.data());
@@ -275,6 +288,15 @@ int wmain(int argc,wchar_t** argv)
 		REQUIRE(delivered.subtype==MEDIASUBTYPE_MPC_22POINT2);
 		printf("PASS decoder -> Switcher -> actual MPC renderer, 24ch format, spatial status=%08lx\n",status->GetSpatialStatus());
 		CHECK(control->Stop());return 0;
+	}
+	if (sbr) {
+		const auto before=sink->samples;
+		CHECK(in->EndOfStream());
+		printf("SBR samples before EOS=%u after=%u bytes=%zu\n",before,sink->samples,sink->last.size());
+		REQUIRE(before==11 && sink->samples==12);
+		const auto* format=reinterpret_cast<const WAVEFORMATEX*>(sink->type.pbFormat);
+		REQUIRE(format->nSamplesPerSec==48000 && format->nChannels==2);
+		REQUIRE(sink->last.size()==2048u*format->nBlockAlign);
 	}
 	if (transitions) {
 		REQUIRE(std::find(sink->channelHistory.begin(),sink->channelHistory.end(),8)!=sink->channelHistory.end());
@@ -313,6 +335,11 @@ int wmain(int argc,wchar_t** argv)
 	}
 	const auto* output=reinterpret_cast<const WAVEFORMATEX*>(sink->type.pbFormat);
 	printf("PASS %s config=%u spatial=%d samples=%u output=%u channels/%lu Hz/%u bits, subtype=%08lx\n",config==99 || config==97?"ADTS":config==24?"PCM":"LATM",config,spatial,sink->samples,output->nChannels,output->nSamplesPerSec,output->wBitsPerSample,sink->type.subtype.Data1);
+	if(config==6) {
+		auto layouts=sink->channelHistory;
+		layouts.erase(std::unique(layouts.begin(),layouts.end()),layouts.end());
+		REQUIRE(sink->samples==12 && layouts==std::vector<unsigned>({2,6,2}));
+	}
 	if(config==1)REQUIRE(output->nChannels==1);
 	if(config==2)REQUIRE(output->nChannels==2);
 	if(config==13 && !spatial)REQUIRE(output->nChannels==8 && sink->type.subtype==MEDIASUBTYPE_PCM);

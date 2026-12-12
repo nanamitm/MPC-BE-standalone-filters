@@ -5,7 +5,7 @@
 
 // Minimal AAC-LC silence. Channel configuration 13 is the standard 22.2 layout.
 // No external recording or encoder is needed for the decoder/graph regression.
-inline std::vector<uint8_t> MakeSilentLatm(unsigned config = 2, unsigned frequencyIndex = 3)
+inline std::vector<uint8_t> MakeSilentLatm(unsigned config = 2, unsigned frequencyIndex = 3, bool sbr = false)
 {
 	struct Bits {
 		std::vector<uint8_t> data;
@@ -36,13 +36,19 @@ inline std::vector<uint8_t> MakeSilentLatm(unsigned config = 2, unsigned frequen
 			{0,2},{1,4},{1,5},{0,3},{1,6},{0,4},{0,5},{1,7}
 		};
 		for (const auto& e : elements) element(e[0],e[1]);
+	} else if (config == 6) {
+		element(0,0); element(1,0); element(1,1); element(3,0);
 	} else if (config == 1) element(0,0);
 	else element(1,0);
 	raw.put(7,3); // ID_END (remaining bits are zero padding)
 	mux.put(0,1); // useSameStreamMux
 	mux.put(0,1); mux.put(1,1); mux.put(0,6); // audioMuxVersion, framing, subframes
 	mux.put(0,4); mux.put(0,3); // program/layer
-	mux.put(2,5); mux.put(frequencyIndex,4); mux.put(config,4); // AAC LC ASC
+	mux.put(sbr ? 5 : 2,5); mux.put(frequencyIndex,4); mux.put(config,4);
+	if (sbr) {
+		// Explicit 48 kHz extension, silent LC core without SBR envelope data.
+		mux.put(3,4); mux.put(2,5);
+	}
 	mux.put(0,3); // GASpecificConfig
 	mux.put(0,3); mux.put(255,8); mux.put(0,1); mux.put(0,1);
 	mux.put(static_cast<unsigned>(raw.data.size()),8);

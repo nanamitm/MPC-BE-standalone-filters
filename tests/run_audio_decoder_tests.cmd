@@ -12,7 +12,7 @@ set "AUDIO_TEST_OUT=_bin\spatial-tests"
 if not exist "%AUDIO_TEST_OUT%" mkdir "%AUDIO_TEST_OUT%"
 cl /nologo /utf-8 /EHsc /std:c++17 /MT /DUNICODE /D_UNICODE /DNDEBUG /I src /I include /I src\ExtLib\BaseClasses tests\audio_decoder_graph.cpp /Fo:"%AUDIO_TEST_OUT%\graph.obj" /Fe:"%AUDIO_TEST_OUT%\graph.exe" /link /LTCG /LIBPATH:"%AUDIO_TEST_LIBS%" /LIBPATH:"_bin\lib\Release_x64" BaseClasses.lib
 if errorlevel 1 exit /b 1
-for %%C in (1 2 13) do for %%S in (0 1) do (
+for %%C in (1 2 6 13) do for %%S in (0 1) do (
   "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" %%C %%S
   if errorlevel 1 exit /b 1
   "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" %%C %%S 0 "%AUDIO_TEST_LIBS%\AudioSwitcher-fork.ax"
@@ -21,6 +21,8 @@ for %%C in (1 2 13) do for %%S in (0 1) do (
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 13 1 1 "%AUDIO_TEST_LIBS%\AudioSwitcher-fork.ax"
 if errorlevel 1 exit /b 1
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 24 1 0 "%AUDIO_TEST_LIBS%\AudioSwitcher-fork.ax"
+if errorlevel 1 exit /b 1
+"%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 96 0
 if errorlevel 1 exit /b 1
 "%AUDIO_TEST_OUT%\graph.exe" "%AUDIO_TEST_LIBS%\MpaDecFilter-fork.ax" 97 0
 if errorlevel 1 exit /b 1
