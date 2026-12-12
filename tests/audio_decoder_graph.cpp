@@ -290,9 +290,14 @@ int wmain(int argc,wchar_t** argv)
 		CHECK(in->EndFlush());
 		CHECK(in->NewSegment(0,10000000,1.0));
 		sink->samples=0;
+		sink->channelHistory.clear();
 	}
 	double mainEnergy=0,subEnergy=0;
 	for(unsigned i=0;i<(config>=97?24u:12u);i++) {
+		if (sbr) {
+			// The delayed output at a configuration change still belongs to the previous layout.
+			frame=MakeSilentLatm(i>=4 && i<8 ? 6 : 2,6,true);
+		}
 		if (config==6) {
 			// Change the LATM AudioSpecificConfig in-band without reconnecting.
 			frame=MakeSilentLatm(i>=4 && i<8 ? 6 : 2);
@@ -330,6 +335,7 @@ int wmain(int argc,wchar_t** argv)
 		CHECK(in->EndOfStream());
 		printf("SBR samples before EOS=%u after=%u bytes=%zu\n",before,sink->samples,sink->last.size());
 		REQUIRE(before==11 && sink->samples==12);
+		REQUIRE(sink->channelHistory==std::vector<unsigned>({2,2,2,2,6,6,6,6,2,2,2,2}));
 		const auto* format=reinterpret_cast<const WAVEFORMATEX*>(sink->type.pbFormat);
 		REQUIRE(format->nSamplesPerSec==48000 && format->nChannels==2);
 		REQUIRE(sink->last.size()==2048u*format->nBlockAlign);

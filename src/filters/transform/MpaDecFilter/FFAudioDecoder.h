@@ -66,6 +66,13 @@ private:
 	bool m_bNeedMix       = false;
 	bool m_spatialOutput = false;
 	bool m_spatialFrame = false;
+	// A delayed frame can precede the configuration currently in AVCodecContext.
+	struct {
+		WORD channels;
+		DWORD rate;
+		uint64_t layout;
+		SampleFormat format;
+	} m_rawFrame = {};
 	MpcSpatial::PCMConverter m_spatialConverter;
 	std::vector<uint8_t> m_spatialBuffer;
 	int m_MixerSamplerate = 0;
