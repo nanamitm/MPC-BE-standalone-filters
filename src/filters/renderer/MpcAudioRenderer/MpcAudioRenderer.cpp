@@ -3441,10 +3441,10 @@ void CMpcAudioRenderer::WasapiFlush()
 		CAutoLock packetLock(&m_csPacket);
 		m_WasapiQueue.RemoveAll();
 		m_CurrentPacket.reset();
+		m_nSampleOffset = 0;
 	}
 
 	m_rtLastQueuedSampleTimeEnd = 0;
-	m_nSampleOffset = 0;
 
 	CAutoLock cResamplerLock(&m_csResampler);
 	m_Resampler.FlushBuffers();
