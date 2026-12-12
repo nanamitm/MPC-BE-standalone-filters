@@ -98,7 +98,7 @@ public:
 	bool OnApply();
 
 	static LPCWSTR GetWindowTitle() { return MAKEINTRESOURCEW(IDS_FILTER_SETTINGS_CAPTION); }
-	static CSize GetWindowSize()    { return CSize(250, 360); }
+	static CSize GetWindowSize()    { return CSize(250, 395); }
 
 	DECLARE_MESSAGE_MAP()
 

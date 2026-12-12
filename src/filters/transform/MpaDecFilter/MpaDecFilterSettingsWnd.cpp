@@ -23,6 +23,7 @@
 #include "MpaDecFilterSettingsWnd.h"
 #include "DSUtil/MFCHelper.h"
 #include "DSUtil/SysVersion.h"
+#include "Version.h"
 
 //
 // CMpaDecSettingsWnd
@@ -167,13 +168,18 @@ bool CMpaDecSettingsWnd::OnActivate()
 
 	////////// Version //////////
 	p.y += m_fontheight * 4 + m_fontheight / 2 + ScaleY(15);
-	m_txtVersion.Create(WS_CHILD | WS_VISIBLE | ES_READONLY | ES_RIGHT, CRect(p + CPoint(-5, 0), CSize(ScaleX(236), m_fontheight)), this, (UINT)IDC_STATIC);
+	// Up to three lines: name and version, branch (non-master builds), git revision.
+	m_txtVersion.Create(WS_CHILD | WS_VISIBLE | ES_READONLY | ES_RIGHT | ES_MULTILINE, CRect(p + CPoint(-5, 0), CSize(ScaleX(236), m_fontheight * 3)), this, (UINT)IDC_STATIC);
 
 	if (m_pMDF) {
 		UpdateStatusInfo();
 
 		CString str;
 		str.Format(L"%s %s", MPCAudioDecName, m_pMDF->GetInformation(AINFO_MPCVersion).GetString());
+		// "1.1.3.branch (git-...)" does not fit one line: give the branch and
+		// the revision their own lines.
+		str.Replace(MPC_VERSION_WSTR L".", MPC_VERSION_WSTR L"\r\n");
+		str.Replace(L" (git-", L"\r\n(git-");
 		m_txtVersion.SetWindowTextW(str);
 	}
 
