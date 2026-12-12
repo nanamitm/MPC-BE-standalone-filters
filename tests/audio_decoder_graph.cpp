@@ -47,7 +47,8 @@ public:
 		if(bytes.size()>static_cast<size_t>(sample->GetSize()))return E_INVALIDARG;
 		memcpy(data,bytes.data(),bytes.size()); sample->SetActualDataLength(static_cast<long>(bytes.size()));
 		REFERENCE_TIME start=index*10000000LL*duration/48000, end=(index+1)*10000000LL*duration/48000;
-		sample->SetTime(&start,&end); sample->SetSyncPoint(TRUE); sample->SetDiscontinuity(index==0);
+		if (duration) sample->SetTime(&start,&end); else sample->SetTime(nullptr,nullptr);
+		sample->SetSyncPoint(TRUE); sample->SetDiscontinuity(index==0);
 		return Deliver(sample);
 	}
 };
@@ -201,6 +202,10 @@ int wmain(int argc,wchar_t** argv)
 	const bool spatial=argc>3 && wcstoul(argv[3],nullptr,10);
 	CMediaType input;input.SetType(&MEDIATYPE_Audio);input.SetSubtype(&MEDIASUBTYPE_LATM_AAC);input.SetFormatType(&FORMAT_WaveFormatEx);
 	WAVEFORMATEX w={0,2,48000,0,1,0,0};input.SetFormat(reinterpret_cast<BYTE*>(&w),sizeof(w));
+	if(config==93) {
+		WAVEFORMATEX pcm={WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
+		input.SetSubtype(&MEDIASUBTYPE_PCM);input.SetFormat(reinterpret_cast<BYTE*>(&pcm),sizeof(pcm));
+	}
 	if(config==24) {
 		WAVEFORMATEXTENSIBLE pcm{};pcm.Format={WAVE_FORMAT_EXTENSIBLE,24,48000,48000*96,96,32,22};
 		pcm.Samples.wValidBitsPerSample=32;pcm.SubFormat=MEDIASUBTYPE_IEEE_FLOAT;
@@ -216,7 +221,7 @@ int wmain(int argc,wchar_t** argv)
 	CComPtr<IEnumPins> pins;CHECK(decoder->EnumPins(&pins));
 	CComPtr<IPin> in,out;CHECK(pins->Next(1,&in,nullptr));CHECK(pins->Next(1,&out,nullptr));
 	CComPtr<IPin> producer=out;
-	if(config==24) producer=source->GetPin(0);
+	if(config==24 || config==93) producer=source->GetPin(0);
 	else CHECK(graph->ConnectDirect(source->GetPin(0),in,&input));
 	CComPtr<IBaseFilter> actualRenderer;
 	IPin* destination=sink->GetPin(0);CComPtr<IPin> rendererInput;
@@ -277,6 +282,22 @@ int wmain(int argc,wchar_t** argv)
 		return 0;
 	}
 	const bool sbr=config==96;
+	if(config==93) {
+		REQUIRE(switchIn);
+		std::vector<uint8_t> pcm(1024*4);
+		CHECK(source->Send(pcm,100));
+		REQUIRE(sink->start>0);
+		CHECK(switchIn->BeginFlush());
+		CHECK(switchIn->EndFlush());
+		CHECK(switchIn->NewSegment(50000000,100000000,1.0));
+		CHECK(source->Send(pcm,0,0)); // no timestamp
+		printf("Untimed PCM after seek starts at %lld\n",sink->start);
+		REQUIRE(sink->start==0 && sink->stop==1024LL*10000000/48000);
+		CHECK(source->Send(pcm,1,0));
+		REQUIRE(sink->start==1024LL*10000000/48000);
+		CHECK(control->Stop());
+		return 0;
+	}
 	auto frame=sbr ? MakeSilentLatm(2,6,true) : MakeSilentLatm(config);
 	if(config==24) {
 		std::vector<float> pcm(256*24);
