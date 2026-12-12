@@ -628,6 +628,8 @@ HRESULT CAudioSwitcherFilter::DeliverNewSegment(REFERENCE_TIME tStart, REFERENCE
 {
 	CAutoLock cAutoLock(&m_csTransform);
 
+	// Untimed PCM uses a segment-relative clock, even after a seek.
+	m_rtNextStart = 0;
 	m_AudioFilter.Flush();
 	m_AudioFilterLayout = 0;
 	m_AudioFilterSamplerate = 0;
