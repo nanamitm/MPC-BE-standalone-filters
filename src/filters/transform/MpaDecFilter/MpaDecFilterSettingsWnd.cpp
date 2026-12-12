@@ -165,8 +165,16 @@ bool CMpaDecSettingsWnd::OnActivate()
 	p.y += h20;
 	m_edtStatus.Create(WS_CHILD | WS_VISIBLE /*| WS_BORDER*/ | ES_READONLY | ES_MULTILINE, CRect(p, CSize(ScaleX(220), m_fontheight * 4 + m_fontheight / 2)), this, 0);
 
+	////////// Version //////////
+	p.y += m_fontheight * 4 + m_fontheight / 2 + ScaleY(15);
+	m_txtVersion.Create(WS_CHILD | WS_VISIBLE | ES_READONLY | ES_RIGHT, CRect(p + CPoint(-5, 0), CSize(ScaleX(236), m_fontheight)), this, (UINT)IDC_STATIC);
+
 	if (m_pMDF) {
 		UpdateStatusInfo();
+
+		CString str;
+		str.Format(L"%s %s", MPCAudioDecName, m_pMDF->GetInformation(AINFO_MPCVersion).GetString());
+		m_txtVersion.SetWindowTextW(str);
 	}
 
 	for (CWnd* pWnd = GetWindow(GW_CHILD); pWnd; pWnd = pWnd->GetNextWindow()) {

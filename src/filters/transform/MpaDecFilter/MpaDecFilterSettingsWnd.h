@@ -84,6 +84,7 @@ class __declspec(uuid("ADE56F7D-72F1-47B3-ABDF-8A6CF050423E"))
 
 	CButton		m_grpStatus;
 	CEdit		m_edtStatus;
+	CEdit		m_txtVersion;
 
 	void		UpdateStatusInfo();
 
@@ -97,7 +98,7 @@ public:
 	bool OnApply();
 
 	static LPCWSTR GetWindowTitle() { return MAKEINTRESOURCEW(IDS_FILTER_SETTINGS_CAPTION); }
-	static CSize GetWindowSize()    { return CSize(250, 340); }
+	static CSize GetWindowSize()    { return CSize(250, 360); }
 
 	DECLARE_MESSAGE_MAP()
 

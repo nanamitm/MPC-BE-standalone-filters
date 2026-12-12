@@ -12,6 +12,7 @@
 /_obj
 /environments.bat
 /revision.h
+/revision.h.*.tmp
 /contrib/signinfo.txt
 /src/ExtLib/ffmpeg/obj
 /src/apps/MPCBEShellExt/dlldata.c

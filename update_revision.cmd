@@ -45,22 +45,30 @@ IF NOT EXIST "revision.h" GOTO :UPDATE_REV
 
 SET REVHASH="0"
 SET REVNUM=0
+SET REVBRANCH="LOCAL"
+FOR /F "tokens=3 delims= " %%A IN ('FINDSTR /I /L /C:"define REV_BRANCH" "revision.h"') DO SET REVBRANCH=%%A
 FOR /F "tokens=3,4 delims= " %%A IN ('FINDSTR /I /L /C:"define REV_HASH" "revision.h"') DO SET REVHASH=%%A
 FOR /F "tokens=3,4 delims= " %%A IN ('FINDSTR /I /L /C:"define REV_NUM" "revision.h"') DO SET REVNUM=%%A
 
 IF NOT %REVHASH%=="%GIT_REV_HASH%" GOTO :UPDATE_REV
 IF NOT %REVNUM%==%GIT_REV_COUNT% GOTO :UPDATE_REV
+IF NOT %REVBRANCH%=="%GIT_REV_BRANCH%" GOTO :UPDATE_REV
 
 GOTO :DONT_UPDATE
 
 :UPDATE_REV
 
-ECHO #pragma once > revision.h
-ECHO // %GIT_DESCRIBE_STR% >> revision.h
-ECHO #define REV_DATE "%GIT_REV_DATE%" >> revision.h
-ECHO #define REV_BRANCH "%GIT_REV_BRANCH%" >> revision.h
-ECHO #define REV_HASH "%GIT_REV_HASH%" >> revision.h
-ECHO #define REV_NUM %GIT_REV_COUNT% >> revision.h
+REM Write to a temporary file first: parallel project builds run this concurrently.
+SET "REV_TMP=revision.h.%RANDOM%%RANDOM%.tmp"
+(
+ECHO #pragma once
+ECHO // %GIT_DESCRIBE_STR%
+ECHO #define REV_DATE "%GIT_REV_DATE%"
+ECHO #define REV_BRANCH "%GIT_REV_BRANCH%"
+ECHO #define REV_HASH "%GIT_REV_HASH%"
+ECHO #define REV_NUM %GIT_REV_COUNT%
+) > "%REV_TMP%"
+MOVE /Y "%REV_TMP%" "revision.h" > NUL
 
 ECHO Revision number %GIT_REV_COUNT% has been updated.
 
