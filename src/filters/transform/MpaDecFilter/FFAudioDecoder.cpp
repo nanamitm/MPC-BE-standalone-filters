@@ -685,7 +685,7 @@ HRESULT CFFAudioDecoder::ReceiveData(std::vector<BYTE>& BuffOut, size_t& outputS
 				av_frame_unref(m_pFrame); return S_OK;
 			}
 			m_spatialConverter.Reset();
-			if (m_pAVCtx->sample_fmt != AV_SAMPLE_FMT_DSD) {
+			if (m_pFrame->format != AV_SAMPLE_FMT_DSD) {
 				m_bNeedMix=m_pFrame->ch_layout.nb_channels>8 && m_pFrame->ch_layout.order==AV_CHANNEL_ORDER_NATIVE
 					&& (m_pFrame->ch_layout.u.mask & 0xffffffff00000000ULL);
 				if (m_bNeedMix) {
@@ -700,6 +700,7 @@ HRESULT CFFAudioDecoder::ReceiveData(std::vector<BYTE>& BuffOut, size_t& outputS
 
 				auto out_samples = m_Mixer.CalcOutSamples(nSamples);
 				if (out_samples <= 0) {
+					av_frame_unref(m_pFrame);
 					return E_INVALIDARG;
 				}
 				outputSize = static_cast<size_t>(out_samples) * m_MixerChannels * sizeof(float);
