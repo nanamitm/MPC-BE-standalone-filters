@@ -142,6 +142,8 @@ int wmain(int argc,wchar_t** argv){
    if(mode==MPC_SPATIAL_AUTO && i==50) CHECK(spatial->SetSpatialMode(MPC_SPATIAL_AUTO));
    if(i==40){CHECK(pin->BeginFlush());CHECK(pin->EndFlush());CHECK(pin->NewSegment(0,10000000,1.0));}
   }
+  // Drain while the render thread is consuming partially queued samples.
+  CHECK(pin->EndOfStream());
   Sleep(100);
   HRESULT after=spatial->GetSpatialStatus();
   printf("after streaming: spatial=%08lx\n",after);

@@ -3342,6 +3342,7 @@ HRESULT CMpcAudioRenderer::RenderWasapiBuffer()
 		UINT32 nWritenBytes = 0;
 
 		do {
+			CAutoLock packetLock(&m_csPacket);
 			for (;;) {
 				if (m_CurrentPacket && m_CurrentPacket->empty()) {
 					m_CurrentPacket.reset();
@@ -3436,11 +3437,14 @@ void CMpcAudioRenderer::WasapiFlush()
 {
 	DLog(L"CMpcAudioRenderer::WasapiFlush()");
 
-	m_WasapiQueue.RemoveAll();
-	m_CurrentPacket.reset();
+	{
+		CAutoLock packetLock(&m_csPacket);
+		m_WasapiQueue.RemoveAll();
+		m_CurrentPacket.reset();
+		m_nSampleOffset = 0;
+	}
 
 	m_rtLastQueuedSampleTimeEnd = 0;
-	m_nSampleOffset = 0;
 
 	CAutoLock cResamplerLock(&m_csResampler);
 	m_Resampler.FlushBuffers();
@@ -3489,6 +3493,8 @@ void CMpcAudioRenderer::Flush()
 
 size_t CMpcAudioRenderer::WasapiQueueSize()
 {
+	// Both the input and render threads query this, including during EOS.
+	CAutoLock packetLock(&m_csPacket);
 	return m_WasapiQueue.GetSize() + (m_CurrentPacket ? m_CurrentPacket->size() : 0);
 }
 
