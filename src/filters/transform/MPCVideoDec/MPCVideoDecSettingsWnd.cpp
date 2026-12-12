@@ -21,6 +21,7 @@
 #include "stdafx.h"
 #include "MPCVideoDecSettingsWnd.h"
 #include "DSUtil/MFCHelper.h"
+#include "Version.h"
 extern "C" {
 	#include <ExtLib/ffmpeg/libavcodec/defs.h>
 }
@@ -374,8 +375,10 @@ bool CMPCVideoDecSettingsWnd::OnActivate()
 
 	CalcRect(rect, x0, 376 - 32, 76, 32);
 	m_btnReset.Create(ResStr(IDS_FILTER_RESET_SETTINGS), dwStyle | BS_MULTILINE, rect, this, IDC_PP_RESET);
-	CalcTextRect(rect, x0 + 76, 376 - 16, group_w - 76);
-	m_txtVersion.Create(WS_CHILD | WS_VISIBLE | ES_READONLY | ES_RIGHT, rect, this, (UINT)IDC_STATIC);
+	// Up to three lines beside the Reset button (name and version, branch,
+	// git revision); resized to the actual line count when the text is set.
+	CalcRect(rect, x0 + 76, 376 - 48, group_w - 76, 48);
+	m_txtVersion.Create(WS_CHILD | WS_VISIBLE | ES_READONLY | ES_RIGHT | ES_MULTILINE, rect, this, (UINT)IDC_STATIC);
 
 	///////////////////////////////////////
 
@@ -444,7 +447,17 @@ bool CMPCVideoDecSettingsWnd::OnActivate()
 		m_cbSwRGBLevels.SetCurSel(m_pMDF->GetSwRGBLevels());
 
 		str.Format(L"MPC Video Decoder (nanamitm) %s", m_pMDF->GetInformation(INFO_MPCVersion));
+		// "1.1.3.branch (git-...)" does not fit one line: give the branch and
+		// the revision their own lines.
+		str.Replace(MPC_VERSION_WSTR L".", MPC_VERSION_WSTR L"\r\n");
+		str.Replace(L" (git-", L"\r\n(git-");
 		m_txtVersion.SetWindowTextW(str);
+		// Keep the last line aligned with the bottom of the Reset button.
+		CRect rc;
+		m_txtVersion.GetWindowRect(&rc);
+		ScreenToClient(&rc);
+		rc.top = rc.bottom - m_txtVersion.GetLineCount() * m_fontheight;
+		m_txtVersion.MoveWindow(&rc);
 
 		UpdateStatusInfo();
 	}
