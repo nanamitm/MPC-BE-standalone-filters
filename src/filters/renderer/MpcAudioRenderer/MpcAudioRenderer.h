@@ -65,6 +65,8 @@ class __declspec(uuid("54C37E17-BE59-4ADB-B338-D2F04BD2A0A5"))
 
 	CMixer            m_Resampler;
 
+	// Protect the transfer from the queue to the partially consumed packet.
+	CCritSec          m_csPacket;
 	CPacketQueue      m_WasapiQueue;
 	std::unique_ptr<CPacket> m_CurrentPacket;
 	UINT32            m_nSampleOffset;
